@@ -14,6 +14,8 @@ from services.compliance import add_audit_event, canonical_json, compliance_read
 from models.db import db
 from services.business_time import business_day_utc_bounds, to_business_datetime
 from services.rbac import roles_required
+from services.auth_context import current_membership
+from services.tenant_scope import TenantScopeError, resolve_branch_id
 
 
 compliance_bp = Blueprint("compliance", __name__)
@@ -35,8 +37,10 @@ def readiness():
 @jwt_required()
 @roles_required("owner", "auditor")
 def audit_integrity():
-    user_id = int(get_jwt_identity())
-    entries = AuditLog.query.filter_by(user_id=user_id).order_by(AuditLog.id).all()
+    membership = current_membership()
+    entries = AuditLog.query.filter_by(
+        organization_id=membership.organization_id
+    ).order_by(AuditLog.id).all()
     previous_hash = None
     checked = 0
     for entry in entries:
@@ -79,8 +83,15 @@ def audit_integrity():
 @roles_required("owner", "auditor")
 def export_audit_log():
     user_id = int(get_jwt_identity())
+    membership = current_membership()
     date_value = request.args.get("date")
-    query = AuditLog.query.filter_by(user_id=user_id)
+    try:
+        branch_id = resolve_branch_id(request.args.get("branch_id"), required=False)
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    query = AuditLog.query.filter_by(organization_id=membership.organization_id)
+    if branch_id is not None:
+        query = query.filter_by(branch_id=branch_id)
     if date_value:
         try:
             selected_date = datetime.strptime(date_value, "%Y-%m-%d").date()
@@ -138,6 +149,7 @@ def export_audit_log():
         entity_type="activity_log",
         entity_id=int(date_value.replace("-", "")) if date_value else 0,
         action="export",
+        branch_id=branch_id,
         after={"format": "xlsx", "business_date": date_value or "all"},
     )
     db.session.commit()

@@ -6,6 +6,12 @@ class Product(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    # Nullable only during the expand/backfill stage of the tenant migration.
+    organization_id = db.Column(
+        db.Integer,
+        db.ForeignKey("organizations.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
 
     name = db.Column(db.String(150), nullable=False)
     category = db.Column(db.String(20), nullable=False)  # 'beef','pork','chicken','retail'
@@ -22,6 +28,9 @@ class Product(db.Model):
     tax_classification = db.Column(db.String(15), default="exempt")  # 'vatable','exempt','zero_rated'
 
     image_url = db.Column(db.String(255))
+    # Canonical object lookup. Legacy image_url remains during the compatibility
+    # period so rollback never depends on moving existing Storage objects.
+    image_storage_path = db.Column(db.String(512))
 
     is_active = db.Column(db.Boolean, default=True)
     is_archived = db.Column(db.Boolean, default=False)
@@ -29,3 +38,15 @@ class Product(db.Model):
 
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    organization = db.relationship("Organization", back_populates="products")
+    branch_products = db.relationship(
+        "BranchProduct",
+        back_populates="product",
+        lazy="selectin",
+        overlaps="branch,branch_products",
+    )
+
+    __table_args__ = (
+        db.UniqueConstraint("id", "organization_id", name="uq_product_id_org"),
+    )

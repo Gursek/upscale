@@ -3,12 +3,22 @@ from datetime import datetime
 from app import create_app
 from models.db import db
 from models.invoice import Invoice
+from models.membership import Membership
 from models.user import User
 
 
 def _json(response, status):
     assert response.status_code == status, response.get_json()
     return response.get_json()
+
+
+def _open_default_shift(client, headers):
+    terminal = _json(client.get("/api/terminals/", headers=headers), 200)[0]
+    return _json(client.post("/api/cashier-shifts/open", headers=headers, json={
+        "terminal_id": terminal["id"],
+        "branch_id": terminal["branch_id"],
+        "opening_cash": "0.00",
+    }), 201)
 
 
 def _vat_discount_fixture(email):
@@ -30,6 +40,7 @@ def _vat_discount_fixture(email):
         "vat_status": "vat",
     }), 201)
     headers = {"Authorization": f"Bearer {registered['access_token']}"}
+    _open_default_shift(client, headers)
     product = _json(client.post("/api/products/", headers=headers, json={
         "name": "VATable Item",
         "category": "retail",
@@ -62,6 +73,7 @@ def test_cash_sale_reprint_z_lock_and_audit_chain():
         "vat_status": "non_vat",
     }), 201)
     headers = {"Authorization": f"Bearer {registered['access_token']}"}
+    _open_default_shift(client, headers)
 
     settings = _json(client.put("/api/auth/me", headers=headers, json={
         "branch_code": "00000",
@@ -207,6 +219,7 @@ def test_invoice_serialized_datetime_uses_manila_time():
         "business_name": "Timezone Store",
     }), 201)
     headers = {"Authorization": f"Bearer {registered['access_token']}"}
+    _open_default_shift(client, headers)
     product = _json(client.post("/api/products/", headers=headers, json={
         "name": "Time Item",
         "category": "retail",
@@ -286,6 +299,8 @@ def test_cashier_permissions_allow_sales_but_block_management_and_z_reading():
     }), 201)
     headers = {"Authorization": f"Bearer {registered['access_token']}"}
 
+    _open_default_shift(client, headers)
+
     product = _json(client.post("/api/products/", headers=headers, json={
         "name": "Cashier Item",
         "category": "retail",
@@ -295,8 +310,10 @@ def test_cashier_permissions_allow_sales_but_block_management_and_z_reading():
     }), 201)
 
     with app.app_context():
-        user = User.query.get(registered["user"]["id"])
-        user.role = "cashier"
+        membership = Membership.query.filter_by(
+            user_id=registered["user"]["id"]
+        ).one()
+        membership.role = "cashier"
         db.session.commit()
 
     blocked_product = client.post("/api/products/", headers=headers, json={

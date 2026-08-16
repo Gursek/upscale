@@ -12,6 +12,15 @@ interface User {
     sells_retail: boolean;
     sells_veggies: boolean;
     onboarding_completed: boolean;
+    role: "owner" | "manager" | "cashier" | "auditor";
+    context: {
+        membership_id: number;
+        organization_id: number;
+        organization_name: string;
+        branch_id: number | null;
+        branch_name: string | null;
+        role: "owner" | "manager" | "cashier" | "auditor";
+    };
 }
 
 function createAuthStore() {

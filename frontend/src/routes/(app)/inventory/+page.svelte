@@ -2,6 +2,7 @@
     import { onMount } from "svelte";
     import { auth } from "$lib/stores/auth";
     import { apiFetch, apiJson, API_BASE } from "$lib/api";
+    import { resolveProductImageUrls } from "$lib/product-images";
     import { goto } from "$app/navigation";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
@@ -80,6 +81,7 @@
         low_stock_threshold: "",
         tax_classification: "exempt",
         image_url: "",
+        image_storage_path: null as string | null,
     });
 
     // --- Derived ---
@@ -195,9 +197,13 @@
     async function loadProducts() {
         loading = true;
         try {
-            [products, archivedProducts] = await Promise.all([
+            const [activeRows, archivedRows] = await Promise.all([
                 apiJson<any[]>("/products/"),
                 apiJson<any[]>("/products/archived"),
+            ]);
+            [products, archivedProducts] = await Promise.all([
+                resolveProductImageUrls(activeRows),
+                resolveProductImageUrls(archivedRows),
             ]);
         } catch {
             error = "Failed to load products";
@@ -330,6 +336,7 @@
             sku: "", stock_quantity: "", low_stock_threshold: "",
             tax_classification: "exempt",
             image_url: "",
+            image_storage_path: null,
         };
         cutTypeSelection = "";
         productDialogOpen = true;
@@ -350,6 +357,7 @@
             low_stock_threshold: String(product.low_stock_threshold),
             tax_classification: product.tax_classification,
             image_url: product.image_url ?? "",
+            image_storage_path: product.image_storage_path ?? null,
         };
         const categoryCuts = cutTypesByCategory[product.category] ?? [];
         cutTypeSelection = categoryCuts.includes(product.cut_type) ? product.cut_type : (product.cut_type ? "Other" : "");
@@ -387,6 +395,7 @@
 
     function productImageUrl(path: string | null) {
         if (!path) return null;
+        if (path.startsWith("blob:") || path.startsWith("data:")) return path;
         return path.startsWith("http") ? path : `${API_BASE.replace("/api", "")}${path}`;
     }
 
@@ -398,10 +407,12 @@
         try {
             const body = new FormData();
             body.append("image", file);
+            if (user?.context.branch_id) body.append("branch_id", String(user.context.branch_id));
             const response = await apiFetch("/products/upload-image", { method: "POST", body });
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || "Image upload failed");
-            form.image_url = data.image_url;
+            form.image_storage_path = data.image_storage_path;
+            form.image_url = URL.createObjectURL(file);
         } catch (e: any) {
             flash(e.message, true);
         } finally {

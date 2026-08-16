@@ -1,13 +1,14 @@
 <script lang="ts">
     import { goto } from "$app/navigation";
     import { Button } from "$lib/components/ui/button";
-    import { FileBarChart, LayoutDashboard, Package, ReceiptText, Settings, ShoppingCart, Users } from "lucide-svelte";
+    import { Clock3, FileBarChart, LayoutDashboard, Package, ReceiptText, Settings, ShoppingCart, Users } from "lucide-svelte";
 
     let { current = "" }: { current?: string } = $props();
 
     const links = [
         { path: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
         { path: "/pos", label: "POS", icon: ShoppingCart },
+        { path: "/shifts", label: "Cashier shifts", icon: Clock3 },
         { path: "/inventory", label: "Inventory", icon: Package },
         { path: "/invoices", label: "Invoices", icon: ReceiptText },
         { path: "/reports", label: "Reports", icon: FileBarChart },

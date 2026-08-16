@@ -238,8 +238,9 @@ Also verify:
 SELECT version_num FROM public.alembic_version;
 ```
 
-The current repository migration head is `c6e8f1a2b4d7`. From a Render staging
-shell or a local backend shell configured with the staging environment, verify:
+The 2026-08-16 backup starts at `c6e8f1a2b4d7`; the current repository head is
+`f2c4e6a8b0d1`. From a Render staging shell or a local backend shell configured
+with the staging environment, verify:
 
 ```bash
 flask --app app:create_app db heads
@@ -328,7 +329,7 @@ of both production and the throwaway local restore-verification cluster:
 | `SUPABASE_URL` | `https://memkrqkqvtzlxcivgaos.supabase.co` |
 | `DATABASE_URL` | Supavisor session endpoint on port 5432; password remains a provider/deployment secret |
 | `SUPABASE_SERVICE_ROLE_KEY` | Staging project's own `service_role` key; value remains only in provider/deployment secret storage |
-| `SUPABASE_STORAGE_BUCKET` | `product-images-staging`, public, zero objects when provisioned |
+| `SUPABASE_STORAGE_BUCKET` | `product-images-staging`, isolated; must be private before the Phase 1 image cutover |
 | `RUN_MIGRATIONS` | `false` until an intentional migration run |
 | `MIGRATION_ALLOWED_PROJECT_REF` | `memkrqkqvtzlxcivgaos` |
 | SMTP | Disabled/unset; do not copy production SMTP variables |
@@ -476,8 +477,9 @@ full connection strings, or production row contents.
   contexts.
 - Supabase Storage configuration is independent of `DATABASE_URL`. If staging
   accidentally receives production `SUPABASE_URL` and service-role credentials,
-  image uploads will affect production Storage. If the variables are absent,
-  uploads fall back to Render's local filesystem.
+  image uploads will affect production Storage. Hosted production-style
+  environments now refuse image uploads when those variables are absent; local
+  disk fallback is limited to development/test.
 - Restored `products.image_url` values can continue referencing production
   Storage even when the staging Storage environment is correct. The mandatory
   purge avoids this.
@@ -492,22 +494,60 @@ full connection strings, or production row contents.
 - No production seed script was found. Test fixtures use in-memory SQLite and
   explicitly recreate only their test databases.
 - The checked-in Alembic chain is linear and currently ends at
-  `c6e8f1a2b4d7`. Startup migrations require the explicit
+  `f2c4e6a8b0d1`. Startup migrations require the explicit
   `RUN_MIGRATIONS=true` flag and log the target hostname first.
+
+## Phase 1 product-image Storage cutover
+
+Product images now use private Storage objects. New uploads are written below
+`organizations/<organization_id>/branches/<branch_id>/products/<uuid>`. The
+application returns short-lived signed URLs only after an authenticated,
+tenant-scoped product lookup.
+
+Existing objects are deliberately **mapped, not moved**. Migration
+`f2c4e6a8b0d1` adds `products.image_storage_path` and extracts the object path
+from known Supabase public/signed URLs or the legacy local-upload layout. It
+retains `products.image_url`, so the database migration is additive and a code
+rollback does not depend on reversing a Storage object move.
+
+Use this cutover order separately in each environment:
+
+1. Restore and verify the database in an isolated target.
+2. Run migrations through `f2c4e6a8b0d1` and require zero unmapped Supabase
+   product URLs:
+
+   ```sql
+   SELECT count(*) AS unmapped_supabase_images
+   FROM products
+   WHERE image_url LIKE '%/storage/v1/object/%'
+     AND image_storage_path IS NULL;
+   ```
+
+3. Deploy the application code that resolves `image_storage_path` through the
+   authenticated `/api/products/<id>/image-url` endpoint.
+4. Run `backend/scripts/ensure_supabase_storage.py` with that environment's own
+   `SUPABASE_URL`, service-role key, and bucket. The script creates a private
+   bucket or changes an existing public bucket to private.
+5. Confirm an authorized product image loads, a different organization receives
+   404 from the image-access endpoint, and a direct legacy public object URL no
+   longer provides anonymous access.
+
+Do not make an existing bucket private before steps 2 and 3 succeed: older
+application versions depend on public URLs. Database backups cover the lookup
+references but not Storage object bytes; retain an independent Storage export
+or provider backup before the production cutover.
 
 ## Follow-up hardening
 
 These are findings, not changes included in this runbook:
 
 1. Add an explicit environment name and display a persistent `STAGING` banner.
-2. Require staging-specific Storage variables in hosted environments instead of
-   falling back to local disk.
-3. Add a reviewed, repeatable synthetic seed script; do not build a selective
+2. Add a reviewed, repeatable synthetic seed script; do not build a selective
    production-data sanitizer until its fields and verification tests are
    formally reviewed.
-4. Strengthen the migration guard further with an approved database
+3. Strengthen the migration guard further with an approved database
    host/project-reference allowlist before accreditation deployment.
-5. Add backend `Cache-Control: no-store` headers for authenticated identity and
+4. Add backend `Cache-Control: no-store` headers for authenticated identity and
    product responses during Phase 5 security hardening.
 
 ## References

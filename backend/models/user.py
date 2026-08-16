@@ -1,5 +1,9 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from models.db import db
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
 
 class User(db.Model):
     __tablename__ = "users"
@@ -7,6 +11,7 @@ class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     email = db.Column(db.String(120), unique=True, nullable=False)
     password_hash = db.Column(db.String(255), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="active")
     role = db.Column(db.String(20), nullable=False, default="owner")
 
     business_name = db.Column(db.String(150), nullable=False)
@@ -49,6 +54,25 @@ class User(db.Model):
     tokens_revoked_before = db.Column(db.DateTime)
 
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(
+        db.DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    # Phase 1 transition: identity permissions now originate from Membership.
+    # Legacy business/role fields remain until the tenant cutover is complete.
+    memberships = db.relationship(
+        "Membership",
+        foreign_keys="Membership.user_id",
+        back_populates="user",
+        lazy="selectin",
+    )
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "status IN ('active', 'disabled')",
+            name="ck_user_status",
+        ),
+    )
 
     def next_invoice_number(self):
         """Returns zero-padded 6-digit invoice number and increments counter."""

@@ -24,15 +24,18 @@ from services.business_time import (
 )
 from services.compliance import add_audit_event
 from services.rbac import roles_required
+from services.auth_context import current_membership
+from services.tenant_scope import TenantScopeError, resolve_branch_id
 
 readings_bp = Blueprint("readings", __name__)
 
 
-def _report_breakdown(user_id, report_date):
+def _report_breakdown(user_id, organization_id, branch_id, report_date):
     user = User.query.get(user_id)
     start_dt, end_dt = business_day_utc_bounds(report_date, user.business_day_cutoff)
     invoices = Invoice.query.filter(
-        Invoice.user_id == user_id,
+        Invoice.organization_id == organization_id,
+        Invoice.branch_id == branch_id,
         Invoice.date_time >= start_dt,
         Invoice.date_time <= end_dt,
     ).all()
@@ -62,7 +65,9 @@ def _x_to_dict(r: XReading) -> dict:
         "cash_sales": float(r.cash_sales or 0),
         "reset_counter": r.reset_counter or 0,
     }
-    result.update(_report_breakdown(r.user_id, r.shift_date))
+    result.update(_report_breakdown(
+        r.user_id, r.organization_id, r.branch_id, r.shift_date
+    ))
     return result
 
 
@@ -85,8 +90,19 @@ def _z_to_dict(r: ZReading) -> dict:
         "cash_sales": float(r.cash_sales or 0),
         "reset_counter": r.reset_counter or 0,
     }
-    result.update(_report_breakdown(r.user_id, r.business_date))
+    result.update(_report_breakdown(
+        r.user_id, r.organization_id, r.branch_id, r.business_date
+    ))
     return result
+
+
+def _reading_query(model, branch_id=None):
+    membership = current_membership()
+    query = model.query.filter_by(organization_id=membership.organization_id)
+    effective_branch_id = resolve_branch_id(branch_id, required=False)
+    if effective_branch_id is not None:
+        query = query.filter_by(branch_id=effective_branch_id)
+    return query
 
 
 @readings_bp.route("/x", methods=["POST"])
@@ -96,15 +112,23 @@ def create_x_reading():
     user_id = int(get_jwt_identity())
     data = request.get_json() or {}
     user = User.query.get(user_id)
+    membership = current_membership()
+    try:
+        branch_id = resolve_branch_id(data.get("branch_id"), required=True)
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
 
     shift_date = business_today(user.business_day_cutoff)
     if data.get("date"):
         shift_date = datetime.strptime(data["date"], "%Y-%m-%d").date()
 
-    reading, _ = generate_x_reading(user_id, shift_date)
+    reading, _ = generate_x_reading(user_id, membership, branch_id, shift_date)
 
     db.session.add(EJournalEntry(
         user_id=user_id,
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        created_by_membership_id=membership.id,
         entry_date=business_today(user.business_day_cutoff),
         entry_type="x_reading",
         reference_id=reading.id,
@@ -115,6 +139,7 @@ def create_x_reading():
         entity_type="x_reading",
         entity_id=reading.id,
         action="generate",
+        branch_id=branch_id,
         actor=user.email,
         terminal_id=user.machine_identification_number,
         after=_x_to_dict(reading),
@@ -131,6 +156,11 @@ def create_z_reading():
     user_id = int(get_jwt_identity())
     data = request.get_json() or {}
     user = User.query.get(user_id)
+    membership = current_membership()
+    try:
+        branch_id = resolve_branch_id(data.get("branch_id"), required=True)
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
 
     if not user or not check_password_hash(user.password_hash, data.get("password", "")):
         return jsonify({"error": "Password confirmation failed"}), 401
@@ -140,14 +170,23 @@ def create_z_reading():
         business_date = datetime.strptime(data["date"], "%Y-%m-%d").date()
 
     # Prevent duplicate Z-reading for the same business date
-    existing = ZReading.query.filter_by(user_id=user_id, business_date=business_date).first()
+    existing = ZReading.query.filter_by(
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        business_date=business_date,
+    ).first()
     if existing:
         return jsonify({"error": f"Z-Reading already generated for {business_date}"}), 409
 
-    reading, _ = generate_z_reading(user_id, business_date)
+    reading, _ = generate_z_reading(
+        user_id, membership, branch_id, business_date
+    )
 
     db.session.add(EJournalEntry(
         user_id=user_id,
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        created_by_membership_id=membership.id,
         entry_date=business_today(user.business_day_cutoff),
         entry_type="z_reading",
         reference_id=reading.id,
@@ -158,6 +197,7 @@ def create_z_reading():
         entity_type="z_reading",
         entity_id=reading.id,
         action="generate",
+        branch_id=branch_id,
         actor=user.email,
         terminal_id=user.machine_identification_number,
         after=_z_to_dict(reading),
@@ -175,8 +215,12 @@ def create_z_reading():
 @jwt_required()
 @roles_required("owner", "manager", "cashier", "auditor")
 def list_x_readings():
-    user_id = int(get_jwt_identity())
-    readings = XReading.query.filter_by(user_id=user_id).order_by(XReading.generated_at.desc()).all()
+    try:
+        readings = _reading_query(
+            XReading, request.args.get("branch_id")
+        ).order_by(XReading.generated_at.desc()).all()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     return jsonify([_x_to_dict(r) for r in readings]), 200
 
 
@@ -184,12 +228,16 @@ def list_x_readings():
 @jwt_required()
 @roles_required("owner", "manager", "cashier", "auditor")
 def list_z_readings():
-    user_id = int(get_jwt_identity())
-    readings = ZReading.query.filter_by(user_id=user_id).order_by(ZReading.generated_at.desc()).all()
+    try:
+        readings = _reading_query(
+            ZReading, request.args.get("branch_id")
+        ).order_by(ZReading.generated_at.desc()).all()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     return jsonify([_z_to_dict(r) for r in readings]), 200
 
 
-def _category_breakdown(user_id, business_date):
+def _category_breakdown(user_id, organization_id, branch_id, business_date):
     user = User.query.get(user_id)
     start_dt, end_dt = business_day_utc_bounds(business_date, user.business_day_cutoff)
     rows = db.session.query(
@@ -200,7 +248,8 @@ def _category_breakdown(user_id, business_date):
     ).outerjoin(
         Product, Product.id == InvoiceItem.product_id
     ).filter(
-        Invoice.user_id == user_id,
+        Invoice.organization_id == organization_id,
+        Invoice.branch_id == branch_id,
         Invoice.status == "active",
         Invoice.date_time >= start_dt,
         Invoice.date_time <= end_dt,
@@ -214,12 +263,17 @@ def _category_breakdown(user_id, business_date):
 @roles_required("owner", "manager", "cashier", "auditor")
 def export_z_reading(reading_id):
     user_id = int(get_jwt_identity())
-    reading = ZReading.query.filter_by(id=reading_id, user_id=user_id).first()
+    try:
+        reading = _reading_query(ZReading).filter_by(id=reading_id).first()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     if not reading:
         return jsonify({"error": "Z-Reading not found"}), 404
 
     user = User.query.get(user_id)
-    categories = _category_breakdown(user_id, reading.business_date)
+    categories = _category_breakdown(
+        user_id, reading.organization_id, reading.branch_id, reading.business_date
+    )
     wb = Workbook()
     ws = wb.active
     ws.title = "Z-Reading"
@@ -251,7 +305,9 @@ def export_z_reading(reading_id):
     ws["A6"] = f"Date: {reading.business_date.isoformat()} | Z-Counter: {reading.z_counter}"
     ws["A6"].alignment = Alignment(horizontal="center")
 
-    breakdown = _report_breakdown(user_id, reading.business_date)
+    breakdown = _report_breakdown(
+        user_id, reading.organization_id, reading.branch_id, reading.business_date
+    )
     summary = [
         ("Generated At", to_business_datetime(reading.generated_at).strftime("%Y-%m-%d %H:%M:%S"), "", ""),
         ("Starting Invoice", reading.starting_invoice_no or "-", "Ending Invoice", reading.ending_invoice_no or "-"),
@@ -332,6 +388,7 @@ def export_z_reading(reading_id):
         entity_type="z_reading",
         entity_id=reading.id,
         action="export",
+        branch_id=reading.branch_id,
         after={"format": "xlsx", "business_date": reading.business_date},
     )
     db.session.commit()
@@ -349,20 +406,26 @@ def export_z_reading(reading_id):
 @roles_required("owner", "manager", "cashier", "auditor")
 def export_ejournal():
     user_id = int(get_jwt_identity())
+    membership = current_membership()
     requested_date = request.args.get("date")
     try:
+        branch_id = resolve_branch_id(request.args.get("branch_id"), required=True)
         user = User.query.get(user_id)
         export_date = (
             datetime.strptime(requested_date, "%Y-%m-%d").date()
             if requested_date
             else business_today(user.business_day_cutoff)
         )
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     except ValueError:
         return jsonify({"error": "date must use YYYY-MM-DD format"}), 400
 
     user = User.query.get(user_id)
     entries = EJournalEntry.query.filter_by(
-        user_id=user_id, entry_date=export_date
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        entry_date=export_date,
     ).order_by(EJournalEntry.created_at, EJournalEntry.id).all()
 
     lines = [
@@ -390,7 +453,10 @@ def export_ejournal():
                     f"Address: {snapshot.get('buyer_address') or ''}"
                 )
             for item in snapshot.get("items", []):
-                product = Product.query.get(item.get("product_id")) if item.get("product_id") else None
+                product = Product.query.filter_by(
+                    id=item.get("product_id"),
+                    organization_id=membership.organization_id,
+                ).first() if item.get("product_id") else None
                 unit = product.unit if product else "unit"
                 lines.append(
                     f"  {item.get('description', '')} - {float(item.get('quantity', 0)):.3f}{unit} x "
@@ -447,6 +513,7 @@ def export_ejournal():
         entity_type="e_journal",
         entity_id=int(export_date.strftime("%Y%m%d")),
         action="export",
+        branch_id=branch_id,
         after={"format": "txt", "business_date": export_date},
     )
     db.session.commit()
@@ -464,20 +531,25 @@ def export_ejournal():
 @roles_required("owner", "manager", "cashier", "auditor")
 def export_statutory_discounts():
     user_id = int(get_jwt_identity())
+    membership = current_membership()
     requested_date = request.args.get("date")
     try:
+        branch_id = resolve_branch_id(request.args.get("branch_id"), required=True)
         report_date = (
             datetime.strptime(requested_date, "%Y-%m-%d").date()
             if requested_date
             else business_today(User.query.get(user_id).business_day_cutoff)
         )
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     except ValueError:
         return jsonify({"error": "date must use YYYY-MM-DD format"}), 400
 
     user = User.query.get(user_id)
     start_dt, end_dt = business_day_utc_bounds(report_date, user.business_day_cutoff)
     invoices = Invoice.query.filter(
-        Invoice.user_id == user_id,
+        Invoice.organization_id == membership.organization_id,
+        Invoice.branch_id == branch_id,
         Invoice.date_time >= start_dt,
         Invoice.date_time <= end_dt,
         Invoice.discount_amount > 0,
@@ -542,6 +614,7 @@ def export_statutory_discounts():
         entity_type="statutory_discount_report",
         entity_id=int(report_date.strftime("%Y%m%d")),
         action="export",
+        branch_id=branch_id,
         after={"format": "xlsx", "business_date": report_date},
     )
     db.session.commit()

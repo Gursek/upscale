@@ -14,8 +14,19 @@ import random
 import smtplib
 from email.message import EmailMessage
 from models.db import db
+from models.branch import Branch
+from models.machine_registration import MachineRegistration
+from models.membership import Membership
+from models.organization import Organization
+from models.terminal import Terminal
 from models.token_blocklist import TokenBlocklist
 from models.user import User
+from services.auth_context import (
+    active_memberships_for_user,
+    current_membership,
+    membership_claims,
+    membership_context,
+)
 from services.compliance import add_audit_event, compliance_readiness
 from services.rbac import roles_required
 
@@ -42,10 +53,15 @@ DATE_FIELDS = (
 )
 
 
-def _create_tokens(user):
+def _create_tokens(user, membership):
+    claims = membership_claims(membership)
     return {
-        "access_token": create_access_token(identity=str(user.id)),
-        "refresh_token": create_refresh_token(identity=str(user.id)),
+        "access_token": create_access_token(
+            identity=str(user.id), additional_claims=claims
+        ),
+        "refresh_token": create_refresh_token(
+            identity=str(user.id), additional_claims=claims
+        ),
     }
 
 
@@ -60,11 +76,11 @@ def _revoke_token_jti(jti, token_type, user_id):
     ))
 
 
-def _user_to_dict(user):
+def _user_to_dict(user, membership=None):
     result = {
         "id": user.id,
         "email": user.email,
-        "role": user.role or "owner",
+        "role": membership.role if membership else user.role or "owner",
         "business_name": user.business_name,
         "registered_name": user.registered_name,
         "business_address": user.business_address,
@@ -83,7 +99,47 @@ def _user_to_dict(user):
         value = getattr(user, field)
         result[field] = value.isoformat() if value else None
     result["compliance"] = compliance_readiness(user)
+    if membership:
+        result["context"] = membership_context(membership)
     return result
+
+
+def _select_login_membership(user, data):
+    memberships = active_memberships_for_user(user)
+    if not memberships:
+        return None, ({"error": "No active access context is available"}, 403)
+
+    requested_membership_id = data.get("membership_id")
+    if requested_membership_id is None and len(memberships) > 1:
+        return None, ({
+            "requires_context_selection": True,
+            "contexts": [membership_context(item) for item in memberships],
+        }, 200)
+
+    if requested_membership_id is None:
+        membership = memberships[0]
+    else:
+        try:
+            requested_membership_id = int(requested_membership_id)
+        except (TypeError, ValueError):
+            return None, ({"error": "membership_id must be an integer"}, 400)
+        membership = next(
+            (item for item in memberships if item.id == requested_membership_id),
+            None,
+        )
+        if membership is None:
+            return None, ({"error": "Selected access context is unavailable"}, 403)
+
+    requested_branch_id = data.get("branch_id")
+    if requested_branch_id is not None:
+        try:
+            requested_branch_id = int(requested_branch_id)
+        except (TypeError, ValueError):
+            return None, ({"error": "branch_id must be an integer"}, 400)
+        if requested_branch_id != membership.branch_id:
+            return None, ({"error": "Selected branch is outside this membership"}, 403)
+
+    return membership, None
 
 def _password_errors(password):
     password = password or ""
@@ -223,17 +279,57 @@ def register():
     )
     db.session.add(user)
     db.session.flush()
+
+    organization = Organization(
+        slug=f"organization-{user.id}",
+        display_name=user.business_name,
+        legal_name=user.registered_name,
+        tax_identifier=user.tin,
+    )
+    db.session.add(organization)
+    db.session.flush()
+    branch = Branch(
+        organization_id=organization.id,
+        code="MAIN",
+        name="Main Branch",
+        address=user.business_address,
+        business_day_cutoff=user.business_day_cutoff or "00:00",
+    )
+    db.session.add(branch)
+    db.session.flush()
+    membership = Membership(
+        organization_id=organization.id,
+        user_id=user.id,
+        role="owner",
+        status="active",
+    )
+    terminal = Terminal(
+        organization_id=organization.id,
+        branch_id=branch.id,
+        code="POS-001",
+        name="Default POS Terminal",
+    )
+    db.session.add_all([membership, terminal])
+    db.session.flush()
+    db.session.add(MachineRegistration(
+        organization_id=organization.id,
+        branch_id=branch.id,
+        terminal_id=terminal.id,
+        registration_type="software",
+        status="draft",
+    ))
     add_audit_event(
         user_id=user.id,
         entity_type="user",
         entity_id=user.id,
         action="register",
         actor=user.email,
+        membership=membership,
         after={"email": user.email, "business_name": user.business_name},
     )
     db.session.commit()
 
-    tokens = _create_tokens(user)
+    tokens = _create_tokens(user, membership)
     add_audit_event(
         user_id=user.id,
         entity_type="session",
@@ -241,12 +337,13 @@ def register():
         action="login",
         actor=user.email,
         terminal_id=user.machine_identification_number,
+        membership=membership,
         after={"result": "success"},
     )
     db.session.commit()
     return jsonify({
         **tokens,
-        "user": _user_to_dict(user)
+        "user": _user_to_dict(user, membership)
     }), 201
 
 
@@ -254,11 +351,20 @@ def register():
 def login():
     data = request.get_json() or {}
 
-    user = User.query.filter_by(email=data.get("email")).first()
-    if not user or not check_password_hash(user.password_hash, data.get("password", "")):
+    user = User.query.filter_by(email=data.get("email")).populate_existing().first()
+    if (
+        not user
+        or user.status != "active"
+        or not check_password_hash(user.password_hash, data.get("password", ""))
+    ):
         return jsonify({"error": "Invalid email or password"}), 401
 
-    tokens = _create_tokens(user)
+    membership, selection_response = _select_login_membership(user, data)
+    if selection_response:
+        body, status = selection_response
+        return jsonify(body), status
+
+    tokens = _create_tokens(user, membership)
     add_audit_event(
         user_id=user.id,
         entity_type="session",
@@ -266,12 +372,13 @@ def login():
         action="login",
         actor=user.email,
         terminal_id=user.machine_identification_number,
+        membership=membership,
         after={"result": "success"},
     )
     db.session.commit()
     return jsonify({
         **tokens,
-        "user": _user_to_dict(user)
+        "user": _user_to_dict(user, membership)
     }), 200
 
 
@@ -279,8 +386,11 @@ def login():
 @jwt_required(refresh=True)
 def refresh():
     user_id = get_jwt_identity()
+    membership = current_membership()
     return jsonify({
-        "access_token": create_access_token(identity=str(user_id)),
+        "access_token": create_access_token(
+            identity=str(user_id), additional_claims=membership_claims(membership)
+        ),
     }), 200
 
 
@@ -410,7 +520,7 @@ def change_password():
 def get_current_user():
     user_id = int(get_jwt_identity())
     user = User.query.get(user_id)
-    return jsonify(_user_to_dict(user)), 200
+    return jsonify(_user_to_dict(user, current_membership())), 200
 
 
 @auth_bp.route("/me", methods=["PUT"])
@@ -419,6 +529,7 @@ def get_current_user():
 def update_current_user():
     user_id = int(get_jwt_identity())
     user = User.query.get(user_id)
+    membership = current_membership()
     data = request.get_json() or {}
 
     if "business_name" in data:
@@ -426,7 +537,7 @@ def update_current_user():
             return jsonify({"error": "Business name is required"}), 400
         user.business_name = data["business_name"]
 
-    before = _user_to_dict(user)
+    before = _user_to_dict(user, membership)
 
     for field in ["business_address", "tin", "vat_status", *COMPLIANCE_FIELDS]:
         if field in data:
@@ -467,7 +578,7 @@ def update_current_user():
         user.sells_retail = sells_retail
         user.sells_veggies = sells_veggies
 
-    after = _user_to_dict(user)
+    after = _user_to_dict(user, membership)
     add_audit_event(
         user_id=user.id,
         entity_type="settings",
@@ -480,4 +591,4 @@ def update_current_user():
     )
     db.session.commit()
 
-    return jsonify(_user_to_dict(user)), 200
+    return jsonify(_user_to_dict(user, membership)), 200

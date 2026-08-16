@@ -1,42 +1,36 @@
-# sv
+# UpScale Frontend
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
+The UpScale frontend is a SvelteKit static application for the point-of-sale,
+inventory, invoicing, reporting, and administration interfaces.
 
-## Creating a project
+## Local development
 
-If you're seeing this, you've probably already done this step. Congrats!
+1. Copy `.env.example` to `.env`.
+2. Set `VITE_API_BASE_URL` to the backend API URL. The local default is
+   `http://localhost:5000/api`.
+3. Install dependencies and start Vite:
 
-```sh
-# create a new project
-npx sv create my-app
-```
+   ```bash
+   npm ci
+   npm run dev
+   ```
 
-To recreate this project with the same configuration:
+## Checks and production build
 
-```sh
-# recreate this project
-npx sv@0.16.1 create --template minimal --types ts --install npm frontend
-```
-
-## Developing
-
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
-
-```sh
-npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
-```
-
-## Building
-
-To create a production version of your app:
-
-```sh
+```bash
+npm run check
 npm run build
+npm run preview
 ```
 
-You can preview the production build with `npm run preview`.
+The production build is written to `build/`.
 
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+## Vercel
+
+Set the Vercel project root directory to `frontend`. The settings in
+`vercel.json` install dependencies, build the static application, and route SPA
+navigation to `index.html`.
+
+Set `VITE_API_BASE_URL` in Vercel to the deployed backend URL, including the
+`/api` suffix. Do not add backend secrets to this frontend environment; Vite
+embeds `VITE_*` values in browser code.

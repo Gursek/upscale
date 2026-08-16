@@ -3,14 +3,14 @@
     import { tick } from "svelte";
     import { auth } from "$lib/stores/auth";
     import { cart, cartSummary } from "$lib/stores/cart";
-    import { apiJson, apiFetch, API_BASE, revokeCurrentSession } from "$lib/api";
+    import { apiJson, apiFetch, API_BASE, OfflineInvoiceQueuedError, revokeCurrentSession } from "$lib/api";
     import { goto } from "$app/navigation";
     import { Button } from "$lib/components/ui/button";
     import { Badge } from "$lib/components/ui/badge";
     import { Separator } from "$lib/components/ui/separator";
     import { Input } from "$lib/components/ui/input";
     import { Label } from "$lib/components/ui/label";
-    import { subscribeQueueCount } from "$lib/offline-queue";
+    import { subscribeQueuedRequests, type QueuedRequest } from "$lib/offline-queue";
     import * as Select from "$lib/components/ui/select";
     import * as Sheet from "$lib/components/ui/sheet";
     import * as Dialog from "$lib/components/ui/dialog";
@@ -57,7 +57,8 @@
     let discountIdNo = $state("");
     let weightInputElement = $state<HTMLInputElement | null>(null);
     let weightInputActive = $state(false);
-    let queuedInvoiceCount = $state(0);
+    let queuedSales = $state<QueuedRequest[]>([]);
+    let pendingSaleNotice = $state<{ id?: number; timestamp: number; total: number; lineCount: number } | null>(null);
 
     // --- Derived ---
     let user = $derived($auth);
@@ -124,6 +125,16 @@
         const candidates = [due, 50, 100, 200, 500, 1000].filter((amount) => amount >= due);
         return [...new Set(candidates)].slice(0, 4);
     });
+    let queuedSaleCount = $derived(queuedSales.length);
+    let failedQueuedSaleCount = $derived(
+        queuedSales.filter((queued) => queued.status === "sync_failed").length
+    );
+    let queueStatusLabel = $derived.by(() => {
+        if (failedQueuedSaleCount > 0) {
+            return `${failedQueuedSaleCount} sale${failedQueuedSaleCount === 1 ? "" : "s"} need sync attention`;
+        }
+        return `${queuedSaleCount} sale${queuedSaleCount === 1 ? "" : "s"} pending sync`;
+    });
 
     let computedPrice = $derived(() => {
         if (!selectedProduct || !weightInput) return 0;
@@ -143,7 +154,15 @@
         const token = localStorage.getItem("access_token");
         if (!token) { goto("/login"); return; }
         const refresh = () => loadProducts(false);
-        const unsubscribeQueue = subscribeQueueCount((count) => queuedInvoiceCount = count);
+        const unsubscribeQueue = subscribeQueuedRequests((requests) => {
+            const previousNotice = pendingSaleNotice;
+            queuedSales = requests;
+            if (previousNotice?.id && !requests.some((request) => request.id === previousNotice.id)) {
+                pendingSaleNotice = null;
+                successMessage = "Sale synced. Open Invoices to view its confirmed invoice number.";
+                setTimeout(() => successMessage = "", 5000);
+            }
+        });
         window.addEventListener("focus", refresh);
         loadProducts();
         return () => {
@@ -313,6 +332,8 @@
         }
         checkoutLoading = true;
         error = "";
+        const queuedSaleTotal = payableTotal;
+        const queuedSaleLineCount = cartItems.length;
         try {
             const invoice = await apiJson<any>("/invoices/", {
                 method: "POST",
@@ -344,7 +365,24 @@
             successMessage = `Invoice #${invoice.invoice_number} — ₱${Number(invoice.total_amount).toFixed(2)}`;
             setTimeout(() => successMessage = "", 5000);
         } catch (e: any) {
-            error = e.message;
+            if (e instanceof OfflineInvoiceQueuedError) {
+                pendingSaleNotice = {
+                    id: e.queuedRequest.id,
+                    timestamp: e.queuedRequest.timestamp,
+                    total: queuedSaleTotal,
+                    lineCount: queuedSaleLineCount,
+                };
+                lastInvoice = null;
+                receiptHtml = "";
+                receiptDialogOpen = false;
+                cart.clear();
+                cartOpen = false;
+                checkoutDialogOpen = false;
+                resetOptionalCheckoutFields();
+                error = "";
+            } else {
+                error = e.message;
+            }
         } finally {
             checkoutLoading = false;
         }
@@ -472,14 +510,14 @@
             </span>
         </div>
         <nav class="flex min-w-0 items-center overflow-x-auto scrollbar-none" aria-label="Main navigation">
-            {#if queuedInvoiceCount > 0}
+            {#if queuedSaleCount > 0}
                 <div
                     class="mr-2 flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs text-amber-700"
                     role="status"
-                    aria-label="{queuedInvoiceCount} queued offline invoices"
+                    aria-label={queueStatusLabel}
                 >
                     <CloudOff class="size-3.5" />
-                    <span>{queuedInvoiceCount}</span>
+                    <span>{queueStatusLabel}</span>
                 </div>
             {/if}
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Dashboard" onclick={() => goto("/dashboard")}>
@@ -516,6 +554,15 @@
     {#if successMessage}
         <div class="bg-green-600/10 text-green-700 text-xs px-4 py-1.5 text-center shrink-0" role="status">
             {successMessage}
+        </div>
+    {/if}
+    {#if pendingSaleNotice}
+        <div class="bg-amber-500/10 text-amber-800 text-xs px-4 py-2 text-center shrink-0" role="status">
+            <span class="font-semibold">Sale pending sync.</span>
+            ₱{pendingSaleNotice.total.toFixed(2)} across {pendingSaleNotice.lineCount}
+            item line{pendingSaleNotice.lineCount === 1 ? "" : "s"} was saved locally at
+            {new Date(pendingSaleNotice.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.
+            No invoice number or receipt exists until the server confirms it.
         </div>
     {/if}
 

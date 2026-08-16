@@ -5,12 +5,15 @@ export type QueuedRequest = {
 	body: string | null;
 	timestamp: number;
 	retries: number;
+	status?: "pending_sync" | "sync_failed";
+	lastError?: string | null;
 };
 
 const DB_NAME = "upscale-offline";
 const DB_VERSION = 1;
 const STORE_NAME = "requests";
 const listeners = new Set<(count: number) => void>();
+const requestListeners = new Set<(requests: QueuedRequest[]) => void>();
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 let draining = false;
@@ -60,19 +63,38 @@ async function withStore<T>(
 	});
 }
 
-async function notifyQueueCount() {
-	const count = await getQueuedRequestCount();
-	for (const listener of listeners) listener(count);
+function normalizeQueuedRequest(request: QueuedRequest): QueuedRequest {
+	return {
+		...request,
+		retries: request.retries ?? 0,
+		status: request.status ?? ((request.retries ?? 0) > 0 ? "sync_failed" : "pending_sync"),
+		lastError: request.lastError ?? null,
+	};
 }
 
-export async function enqueueInvoiceRequest(request: QueuedRequest) {
-	await withStore("readwrite", (store) => store.add(request));
-	await notifyQueueCount();
+async function notifyQueueState() {
+	const requests = await getQueuedRequests();
+	for (const listener of listeners) listener(requests.length);
+	for (const listener of requestListeners) listener(requests);
+}
+
+export async function enqueueInvoiceRequest(request: QueuedRequest): Promise<QueuedRequest> {
+	const queued = normalizeQueuedRequest({
+		...request,
+		status: "pending_sync",
+		lastError: null,
+	});
+	const id = await withStore<IDBValidKey>("readwrite", (store) => store.add(queued));
+	const saved = { ...queued, id: Number(id) };
+	await notifyQueueState();
+	return saved;
 }
 
 export async function getQueuedRequests(): Promise<QueuedRequest[]> {
 	const requests = await withStore<QueuedRequest[]>("readonly", (store) => store.getAll());
-	return (requests ?? []).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+	return (requests ?? [])
+		.map(normalizeQueuedRequest)
+		.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
 }
 
 export async function getQueuedRequestCount(): Promise<number> {
@@ -82,18 +104,33 @@ export async function getQueuedRequestCount(): Promise<number> {
 
 async function updateQueuedRequest(request: QueuedRequest) {
 	await withStore("readwrite", (store) => store.put(request));
-	await notifyQueueCount();
+	await notifyQueueState();
 }
 
 async function removeQueuedRequest(id: number) {
 	await withStore("readwrite", (store) => store.delete(id));
-	await notifyQueueCount();
+	await notifyQueueState();
 }
 
 export function subscribeQueueCount(listener: (count: number) => void) {
 	listeners.add(listener);
 	getQueuedRequestCount().then(listener).catch(() => listener(0));
 	return () => listeners.delete(listener);
+}
+
+export function subscribeQueuedRequests(listener: (requests: QueuedRequest[]) => void) {
+	requestListeners.add(listener);
+	getQueuedRequests().then(listener).catch(() => listener([]));
+	return () => requestListeners.delete(listener);
+}
+
+async function responseErrorMessage(response: Response) {
+	try {
+		const data = await response.clone().json();
+		return data.error || data.message || `Sync failed (${response.status})`;
+	} catch {
+		return `Sync failed (${response.status})`;
+	}
 }
 
 export async function drainOfflineQueue(apiBase: string, token: string | null) {
@@ -118,20 +155,25 @@ export async function drainOfflineQueue(apiBase: string, token: string | null) {
 					continue;
 				}
 
-				if (response.status >= 400 && response.status < 500) {
-					await removeQueuedRequest(queued.id);
-					continue;
-				}
-
-				await updateQueuedRequest({ ...queued, retries: queued.retries + 1 });
+				await updateQueuedRequest({
+					...queued,
+					retries: queued.retries + 1,
+					status: "sync_failed",
+					lastError: await responseErrorMessage(response),
+				});
 				break;
-			} catch {
-				await updateQueuedRequest({ ...queued, retries: queued.retries + 1 });
+			} catch (error) {
+				await updateQueuedRequest({
+					...queued,
+					retries: queued.retries + 1,
+					status: "sync_failed",
+					lastError: error instanceof Error ? error.message : "Network request failed",
+				});
 				break;
 			}
 		}
 	} finally {
 		draining = false;
-		await notifyQueueCount();
+		await notifyQueueState();
 	}
 }

@@ -13,6 +13,9 @@ backend/*.pyc
 backend/instance/*.db
 backend/static/uploads/
 
+# Local database backup and restore artifacts (never commit)
+backups/
+
 frontend/node_modules/
 frontend/.svelte-kit/
 frontend/build/

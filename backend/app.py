@@ -12,13 +12,31 @@ from sqlalchemy import text
 load_dotenv()
 migrate = Migrate()
 
+
+def _database_url(basedir, test_config=None):
+    configured_test_url = (test_config or {}).get("SQLALCHEMY_DATABASE_URI")
+    if configured_test_url:
+        return configured_test_url
+
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if database_url:
+        return database_url
+
+    runtime_environment = os.getenv("FLASK_ENV", "development").strip().lower()
+    is_test = bool((test_config or {}).get("TESTING"))
+    if not is_test and runtime_environment not in {"development", "test", "testing"}:
+        raise RuntimeError(
+            "DATABASE_URL is required outside development/test; "
+            "refusing to use the local SQLite fallback."
+        )
+
+    return f"sqlite:///{os.path.join(basedir, 'instance', 'upscale.db')}"
+
+
 def create_app(test_config=None):
     app = Flask(__name__)
     basedir = os.path.abspath(os.path.dirname(__file__))
-    database_url = os.getenv(
-        "DATABASE_URL",
-        f"sqlite:///{os.path.join(basedir, 'instance', 'upscale.db')}",
-    )
+    database_url = _database_url(basedir, test_config)
     if database_url.startswith("postgres://"):
         database_url = database_url.replace("postgres://", "postgresql+psycopg://", 1)
     elif database_url.startswith("postgresql://"):
@@ -26,22 +44,23 @@ def create_app(test_config=None):
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     app.config["SECRET_KEY"] = os.getenv("SECRET_KEY")
-    if not app.config["SECRET_KEY"] and os.getenv("FLASK_ENV") == "production":
-        raise RuntimeError("SECRET_KEY is required in production")
-    app.config["SECRET_KEY"] = app.config["SECRET_KEY"] or "dev-secret-change-me"
     allowed_origins = [
         origin.strip()
         for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
         if origin.strip()
     ]
     app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY")
-    if not app.config["JWT_SECRET_KEY"] and os.getenv("FLASK_ENV") == "production":
-        raise RuntimeError("JWT_SECRET_KEY is required in production")
-    app.config["JWT_SECRET_KEY"] = app.config["JWT_SECRET_KEY"] or "dev-jwt-secret-change-me"
     app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(hours=8)
     app.config["JWT_REFRESH_TOKEN_EXPIRES"] = timedelta(days=30)
     if test_config:
         app.config.update(test_config)
+
+    if not app.config["SECRET_KEY"] and os.getenv("FLASK_ENV") == "production":
+        raise RuntimeError("SECRET_KEY is required in production")
+    if not app.config["JWT_SECRET_KEY"] and os.getenv("FLASK_ENV") == "production":
+        raise RuntimeError("JWT_SECRET_KEY is required in production")
+    app.config["SECRET_KEY"] = app.config["SECRET_KEY"] or "dev-secret-change-me"
+    app.config["JWT_SECRET_KEY"] = app.config["JWT_SECRET_KEY"] or "dev-jwt-secret-change-me"
 
     db.init_app(app)
     migrate.init_app(app, db)
@@ -115,4 +134,6 @@ def create_app(test_config=None):
 
 if __name__ == "__main__":
     app = create_app()
-    app.run(debug=True, host="0.0.0.0", port=5000)
+    host = os.getenv("HOST", "0.0.0.0")
+    port = int(os.getenv("PORT", "5000"))
+    app.run(debug=True, host=host, port=port)

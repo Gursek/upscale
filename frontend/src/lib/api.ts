@@ -1,4 +1,18 @@
-import { drainOfflineQueue, enqueueInvoiceRequest } from "$lib/offline-queue";
+import {
+    drainOfflineQueue,
+    enqueueInvoiceRequest,
+    type QueuedRequest,
+} from "$lib/offline-queue";
+
+export class OfflineInvoiceQueuedError extends Error {
+    queuedRequest: QueuedRequest;
+
+    constructor(queuedRequest: QueuedRequest) {
+        super("Sale saved locally and pending sync. No invoice number has been assigned.");
+        this.name = "OfflineInvoiceQueuedError";
+        this.queuedRequest = queuedRequest;
+    }
+}
 
 const rawApiBase = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:5000/api";
 export const API_BASE = rawApiBase.replace(/\/$/, "").endsWith("/api")
@@ -84,14 +98,14 @@ export async function apiFetch(
         return response;
     } catch (error) {
         if (shouldQueueInvoiceRequest(path, options)) {
-            await enqueueInvoiceRequest({
+            const queuedRequest = await enqueueInvoiceRequest({
                 url: path,
                 method: "POST",
                 body: typeof options.body === "string" ? options.body : null,
                 timestamp: Date.now(),
                 retries: 0,
             });
-            throw new Error("Offline. Invoice queued and will sync when connection is restored.");
+            throw new OfflineInvoiceQueuedError(queuedRequest);
         }
         throw error;
     }

@@ -1,25 +1,17 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { Button } from '$lib/components/ui/button';
+	import { subscribeQueuedRequests, type QueuedRequest } from '$lib/offline-queue';
 	import { onMount } from 'svelte';
 	import { CloudOff } from 'lucide-svelte';
 
-	let cachedProductCount = $state<number | null>(null);
+	let queuedSales = $state<QueuedRequest[]>([]);
+	let failedQueuedSaleCount = $derived(
+		queuedSales.filter((queued) => queued.status === 'sync_failed').length
+	);
 
-	onMount(async () => {
-		if (!('caches' in window)) return;
-		try {
-			const cache = await caches.open('upscale-products');
-			const requests = await cache.keys();
-			const productRequest = requests.find((request) => request.url.includes('/api/products'));
-			if (!productRequest) return;
-
-			const response = await cache.match(productRequest);
-			const products = await response?.clone().json();
-			cachedProductCount = Array.isArray(products) ? products.length : null;
-		} catch {
-			cachedProductCount = null;
-		}
+	onMount(() => {
+		return subscribeQueuedRequests((requests) => queuedSales = requests);
 	});
 </script>
 
@@ -34,11 +26,25 @@
 		</div>
 		<h1 class="text-xl font-semibold">You are offline.</h1>
 		<p class="mt-2 text-sm text-muted-foreground">
-			The POS will resume when connection is restored. Cached products and queued invoices will be used when available.
+			Authenticated product data is not cached. Reconnect before starting another sale.
 		</p>
-		{#if cachedProductCount !== null}
+		{#if queuedSales.length > 0}
+			<div class="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800" role="status">
+				<p class="font-semibold">
+					{queuedSales.length} sale{queuedSales.length === 1 ? '' : 's'} pending sync
+				</p>
+				<p class="mt-1">
+					These are saved locally, are not completed invoices, and have no invoice numbers or printable receipts.
+				</p>
+				{#if failedQueuedSaleCount > 0}
+					<p class="mt-1 font-medium">
+						{failedQueuedSaleCount} need{failedQueuedSaleCount === 1 ? 's' : ''} sync attention after reconnecting.
+					</p>
+				{/if}
+			</div>
+		{:else}
 			<p class="mt-3 rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground" role="status">
-				Cached products available: {cachedProductCount}
+				No sales are waiting to sync on this device.
 			</p>
 		{/if}
 		<Button class="mt-5" onclick={() => goto('/pos')}>Return to POS</Button>

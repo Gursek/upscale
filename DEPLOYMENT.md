@@ -87,31 +87,39 @@ Do not put the service role key in Vercel or frontend code.
 
 ## Backend
 
-Render can be created from `render.yaml` as a Blueprint. The current
-configuration runs from the repo root:
+Render can be created from `render.yaml` as a Blueprint. The Blueprint sets the
+service root directory to `backend`, so `requirements.txt`, `.python-version`,
+and the server environment example all live beside the backend code:
 
 ```bash
 pip install -r requirements.txt
-cd backend && flask --app app:create_app db upgrade && gunicorn --workers 2 --threads 4 --timeout 120 wsgi:app
+python3 scripts/run_migrations.py && gunicorn --workers 2 --threads 4 --timeout 120 wsgi:app
 ```
 
-If you created the Render service manually, use the same root-relative
-commands:
+If you create the Render service manually, first set its root directory to
+`backend`, then use the same commands:
 
 ```bash
 pip install -r requirements.txt
-cd backend && flask --app app:create_app db upgrade && gunicorn --workers 2 --threads 4 --timeout 120 wsgi:app
+python3 scripts/run_migrations.py && gunicorn --workers 2 --threads 4 --timeout 120 wsgi:app
 ```
 
-The repo also has a root `requirements.txt` that forwards to
-`backend/requirements.txt`. The start command must run inside `backend`, because
-that is where `app.py` and the migration folder live.
+Database migrations are skipped by default. Set `RUN_MIGRATIONS=true` only for
+the deployment that should apply the checked-in Alembic migrations, verify the
+database hostname printed in the Render log, then return the flag to `false`.
+
+For local setup from the repository root, install dependencies with
+`pip install -r backend/requirements.txt`. Copy `backend/.env.example` to
+`backend/.env` for backend settings. The frontend intentionally keeps a separate
+`frontend/.env.example`; Vite exposes its `VITE_*` values to browser code, so
+backend secrets must never be added to that file.
 
 Set these env vars in Render:
 
 ```env
 FLASK_ENV=production
 AUTO_CREATE_DB=false
+RUN_MIGRATIONS=false
 DATABASE_URL=postgresql://...
 SECRET_KEY=...
 JWT_SECRET_KEY=...
@@ -136,13 +144,6 @@ Build settings:
 - Install command: `npm ci`
 - Build command: `npm run build`
 - Output directory: `build`
-
-If you leave the Vercel project root as the repository root instead, the root
-`vercel.json` delegates to the frontend folder:
-
-- Install command: `cd frontend && npm ci`
-- Build command: `cd frontend && npm run build`
-- Output directory: `frontend/build`
 
 ## First Production Smoke Test
 

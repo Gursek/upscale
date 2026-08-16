@@ -4,7 +4,9 @@ from decimal import Decimal
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
+from models.db import db
 from models.invoice import Invoice
+from models.branch_product import BranchProduct
 from models.product import Product
 from models.user import User
 from services.business_time import (
@@ -15,6 +17,8 @@ from services.business_time import (
     local_interval_to_utc,
     to_business_iso,
 )
+from services.auth_context import current_membership
+from services.tenant_scope import TenantScopeError, resolve_branch_id
 
 
 dashboard_bp = Blueprint("dashboard", __name__)
@@ -25,28 +29,48 @@ dashboard_bp = Blueprint("dashboard", __name__)
 def get_dashboard():
     user_id = int(get_jwt_identity())
     user = User.query.get(user_id)
+    membership = current_membership()
+    try:
+        branch_id = resolve_branch_id(request.args.get("branch_id"), required=False)
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     today = business_today(user.business_day_cutoff)
     start_today, end_today = business_day_utc_bounds(today, user.business_day_cutoff)
 
     today_invoices = Invoice.query.filter(
-        Invoice.user_id == user_id,
+        Invoice.organization_id == membership.organization_id,
         Invoice.status == "active",
         Invoice.date_time >= start_today,
         Invoice.date_time <= end_today,
     ).all()
+
+    if branch_id is not None:
+        today_invoices = [invoice for invoice in today_invoices if invoice.branch_id == branch_id]
     today_sales = sum((invoice.total_amount for invoice in today_invoices), Decimal("0"))
 
-    low_stock_products = Product.query.filter(
-        Product.user_id == user_id,
-        Product.is_archived.is_(False),
-        Product.is_active.is_(True),
-        Product.low_stock_threshold > 0,
-        Product.stock_quantity <= Product.low_stock_threshold,
-    ).order_by(Product.stock_quantity.asc()).limit(10).all()
+    low_stock_query = (
+        db.session.query(Product, BranchProduct)
+        .join(
+            BranchProduct,
+            (BranchProduct.product_id == Product.id)
+            & (BranchProduct.organization_id == Product.organization_id),
+        )
+        .filter(
+            Product.organization_id == membership.organization_id,
+            BranchProduct.is_archived.is_(False),
+            BranchProduct.is_active.is_(True),
+            BranchProduct.low_stock_threshold > 0,
+            BranchProduct.stock_quantity <= BranchProduct.low_stock_threshold,
+        )
+    )
+    if branch_id is not None:
+        low_stock_query = low_stock_query.filter(BranchProduct.branch_id == branch_id)
+    low_stock_products = low_stock_query.order_by(BranchProduct.stock_quantity.asc()).limit(10).all()
 
-    recent_invoices = Invoice.query.filter_by(user_id=user_id).order_by(
-        Invoice.date_time.desc()
-    ).limit(10).all()
+    recent_query = Invoice.query.filter_by(organization_id=membership.organization_id)
+    if branch_id is not None:
+        recent_query = recent_query.filter_by(branch_id=branch_id)
+    recent_invoices = recent_query.order_by(Invoice.date_time.desc()).limit(10).all()
 
     range_name = request.args.get("range", "days")
     chart = []
@@ -85,10 +109,11 @@ def get_dashboard():
         query_start, query_end = local_interval_to_utc(bucket_start, bucket_end)
         total = sum((
             invoice.total_amount for invoice in Invoice.query.filter(
-                Invoice.user_id == user_id,
+                Invoice.organization_id == membership.organization_id,
                 Invoice.status == "active",
                 Invoice.date_time >= query_start,
                 Invoice.date_time < query_end,
+                *([Invoice.branch_id == branch_id] if branch_id is not None else []),
             ).all()
         ), Decimal("0"))
         chart.append({
@@ -116,11 +141,11 @@ def get_dashboard():
             {
                 "id": product.id,
                 "name": product.name,
-                "stock_quantity": float(product.stock_quantity),
-                "low_stock_threshold": float(product.low_stock_threshold),
+                "stock_quantity": float(branch_product.stock_quantity),
+                "low_stock_threshold": float(branch_product.low_stock_threshold),
                 "unit": product.unit,
             }
-            for product in low_stock_products
+            for product, branch_product in low_stock_products
         ],
         "sales_range": range_name,
         "sales_series": chart,

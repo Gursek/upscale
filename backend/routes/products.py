@@ -8,10 +8,18 @@ from werkzeug.utils import secure_filename
 from supabase import create_client
 
 from models.db import db
+from models.branch_product import BranchProduct
 from models.product import Product
 from services.compliance import add_audit_event
 from services.business_time import to_business_iso
 from services.rbac import roles_required
+from services.tenant_scope import TenantScopeError, resolve_branch_id, tenant_membership
+from services.product_images import (
+    LEGACY_LOCAL_PATH_PREFIX,
+    local_storage_relative_path,
+    partitioned_image_path,
+    validate_partitioned_image_path,
+)
 from utils.validators import validate_product_payload
 
 products_bp = Blueprint("products", __name__)
@@ -27,7 +35,33 @@ def _supabase_storage_client():
     return create_client(url, key), bucket
 
 
-def _product_to_dict(p: Product) -> dict:
+def _product_image_url(product):
+    storage_path = product.image_storage_path
+    if storage_path:
+        if storage_path.startswith(LEGACY_LOCAL_PATH_PREFIX):
+            relative = local_storage_relative_path(storage_path)
+            return f"/static/{relative}"
+
+        supabase, bucket = _supabase_storage_client()
+        if supabase:
+            signed = supabase.storage.from_(bucket).create_signed_url(
+                storage_path, 300
+            )
+            if isinstance(signed, dict):
+                return signed.get("signedURL") or signed.get("signed_url")
+            return str(signed) if signed else None
+
+        if os.getenv("FLASK_ENV", "development").lower() in {
+            "development", "test", "testing"
+        }:
+            relative = local_storage_relative_path(storage_path)
+            return f"/static/{relative}"
+        return None
+    return product.image_url
+
+
+def _product_to_dict(p: Product, branch_product: BranchProduct) -> dict:
+    has_image = bool(p.image_storage_path or p.image_url)
     return {
         "id": p.id,
         "name": p.name,
@@ -37,13 +71,21 @@ def _product_to_dict(p: Product) -> dict:
         "price": float(p.price),
         "unit": p.unit,
         "sku": p.sku,
-        "stock_quantity": float(p.stock_quantity),
-        "low_stock_threshold": float(p.low_stock_threshold),
+        "stock_quantity": float(branch_product.stock_quantity),
+        "low_stock_threshold": float(branch_product.low_stock_threshold),
         "tax_classification": p.tax_classification,
-        "image_url": p.image_url,
-        "is_active": p.is_active,
-        "is_archived": p.is_archived,
-        "archived_at": to_business_iso(p.archived_at),
+        # Storage-backed images are resolved through the authenticated endpoint
+        # below so signed capability URLs never enter audit snapshots.
+        "image_url": p.image_url if not p.image_storage_path else None,
+        "image_storage_path": p.image_storage_path,
+        "image_access_url": (
+            f"/products/{p.id}/image-url?branch_id={branch_product.branch_id}"
+            if has_image else None
+        ),
+        "has_image": has_image,
+        "is_active": branch_product.is_active,
+        "is_archived": branch_product.is_archived,
+        "archived_at": to_business_iso(branch_product.archived_at),
         "created_at": to_business_iso(p.created_at),
         "updated_at": to_business_iso(p.updated_at),
     }
@@ -53,15 +95,43 @@ def _default_tax_classification(category: str) -> str:
     return "exempt" if category in ("beef", "pork", "chicken", "fish", "veggies") else "standard"
 
 
-def _log_action(user_id, entity_id, action, before=None, after=None):
+def _log_action(user_id, entity_id, action, branch_id, before=None, after=None):
     add_audit_event(
         user_id=user_id,
         entity_type="product",
         entity_id=entity_id,
         action=action,
+        branch_id=branch_id,
         before=before,
         after=after,
     )
+
+
+def _branch_id(data=None):
+    requested = (data or {}).get("branch_id") or request.args.get("branch_id")
+    return resolve_branch_id(requested, required=True)
+
+
+def _product_and_inventory(product_id, branch_id, *, archived=None, lock=False):
+    membership = tenant_membership()
+    query = (
+        db.session.query(Product, BranchProduct)
+        .join(
+            BranchProduct,
+            (BranchProduct.product_id == Product.id)
+            & (BranchProduct.organization_id == Product.organization_id),
+        )
+        .filter(
+            Product.id == product_id,
+            Product.organization_id == membership.organization_id,
+            BranchProduct.branch_id == branch_id,
+        )
+    )
+    if archived is not None:
+        query = query.filter(BranchProduct.is_archived.is_(archived))
+    if lock:
+        query = query.with_for_update()
+    return query.first()
 
 
 @products_bp.route("/upload-image", methods=["POST"])
@@ -69,6 +139,14 @@ def _log_action(user_id, entity_id, action, before=None, after=None):
 @roles_required("owner", "manager")
 def upload_product_image():
     user_id = int(get_jwt_identity())
+    membership = tenant_membership()
+    try:
+        branch_id = resolve_branch_id(
+            request.form.get("branch_id") or request.args.get("branch_id"),
+            required=True,
+        )
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     image = request.files.get("image")
     if not image or not image.filename:
         return jsonify({"error": "Image file is required"}), 400
@@ -85,7 +163,9 @@ def upload_product_image():
         return jsonify({"error": "Image must be 5 MB or smaller"}), 400
 
     stored_name = f"{uuid4().hex}.{extension}"
-    storage_path = f"products/{user_id}/{stored_name}"
+    storage_path = partitioned_image_path(
+        membership.organization_id, branch_id, stored_name
+    )
 
     supabase, bucket = _supabase_storage_client()
     if supabase:
@@ -96,42 +176,107 @@ def upload_product_image():
                 payload,
                 {"content-type": image.mimetype or f"image/{extension}", "upsert": "false"},
             )
-            image_url = supabase.storage.from_(bucket).get_public_url(storage_path)
         except Exception as exc:
+            current_app.logger.warning("Product image upload failed: %s", type(exc).__name__)
             return jsonify({
                 "error": "Image upload failed. Check Supabase Storage bucket and service role settings.",
-                "details": str(exc),
             }), 500
     else:
-        relative_dir = os.path.join("uploads", "products", str(user_id))
+        if os.getenv("FLASK_ENV", "development").lower() not in {
+            "development", "test", "testing"
+        }:
+            return jsonify({
+                "error": "Supabase Storage configuration is required for image uploads"
+            }), 503
+        relative_dir = os.path.join("uploads", "product-images", *storage_path.split("/"))
+        relative_dir = os.path.dirname(relative_dir)
         upload_dir = os.path.join(current_app.static_folder, relative_dir)
         os.makedirs(upload_dir, exist_ok=True)
         image.seek(0)
         image.save(os.path.join(upload_dir, stored_name))
-        image_url = f"/static/{relative_dir.replace(os.sep, '/')}/{stored_name}"
-    return jsonify({"image_url": image_url}), 201
+    return jsonify({
+        "image_storage_path": storage_path,
+        "organization_id": membership.organization_id,
+        "branch_id": branch_id,
+    }), 201
+
+
+@products_bp.route("/<int:product_id>/image-url", methods=["GET"])
+@jwt_required()
+def get_product_image_url(product_id):
+    try:
+        branch_id = _branch_id()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    result = _product_and_inventory(product_id, branch_id)
+    if not result:
+        return jsonify({"error": "Product image not found"}), 404
+    product, _branch_product = result
+    if not product.image_storage_path and not product.image_url:
+        return jsonify({"error": "Product image not found"}), 404
+    try:
+        image_url = _product_image_url(product)
+    except Exception as exc:
+        current_app.logger.warning(
+            "Product image signing failed for product %s: %s",
+            product.id,
+            type(exc).__name__,
+        )
+        return jsonify({"error": "Product image is temporarily unavailable"}), 503
+    if not image_url:
+        return jsonify({"error": "Product image is temporarily unavailable"}), 503
+    return jsonify({"image_url": image_url, "expires_in": 300}), 200
 
 
 @products_bp.route("/", methods=["GET"])
 @jwt_required()
 def list_products():
-    user_id = int(get_jwt_identity())
     category = request.args.get("category")
-
-    query = Product.query.filter_by(user_id=user_id, is_archived=False)
+    try:
+        branch_id = _branch_id()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    membership = tenant_membership()
+    query = (
+        db.session.query(Product, BranchProduct)
+        .join(
+            BranchProduct,
+            (BranchProduct.product_id == Product.id)
+            & (BranchProduct.organization_id == Product.organization_id),
+        )
+        .filter(
+            Product.organization_id == membership.organization_id,
+            BranchProduct.branch_id == branch_id,
+            BranchProduct.is_archived.is_(False),
+        )
+    )
     if category:
-        query = query.filter_by(category=category)
+        query = query.filter(Product.category == category)
 
     products = query.order_by(Product.name).all()
-    return jsonify([_product_to_dict(p) for p in products]), 200
+    return jsonify([_product_to_dict(p, bp) for p, bp in products]), 200
 
 
 @products_bp.route("/archived", methods=["GET"])
 @jwt_required()
 def list_archived_products():
-    user_id = int(get_jwt_identity())
-    products = Product.query.filter_by(user_id=user_id, is_archived=True).order_by(Product.archived_at.desc()).all()
-    return jsonify([_product_to_dict(p) for p in products]), 200
+    try:
+        branch_id = _branch_id()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    membership = tenant_membership()
+    products = (
+        db.session.query(Product, BranchProduct)
+        .join(BranchProduct, (BranchProduct.product_id == Product.id) & (BranchProduct.organization_id == Product.organization_id))
+        .filter(
+            Product.organization_id == membership.organization_id,
+            BranchProduct.branch_id == branch_id,
+            BranchProduct.is_archived.is_(True),
+        )
+        .order_by(BranchProduct.archived_at.desc())
+        .all()
+    )
+    return jsonify([_product_to_dict(p, bp) for p, bp in products]), 200
 
 
 @products_bp.route("/", methods=["POST"])
@@ -140,6 +285,18 @@ def list_archived_products():
 def create_product():
     user_id = int(get_jwt_identity())
     data = request.get_json() or {}
+    try:
+        branch_id = _branch_id(data)
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    membership = tenant_membership()
+
+    try:
+        image_storage_path = validate_partitioned_image_path(
+            data.get("image_storage_path"), membership.organization_id, branch_id
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
     try:
         validated = validate_product_payload(data)
@@ -148,6 +305,7 @@ def create_product():
 
     product = Product(
         user_id=user_id,
+        organization_id=membership.organization_id,
         name=data["name"],
         category=validated["category"],
         cut_type=validated.get("cut_type"),
@@ -158,15 +316,26 @@ def create_product():
         stock_quantity=validated.get("stock_quantity", 0),
         low_stock_threshold=validated.get("low_stock_threshold", 0),
         tax_classification=validated.get("tax_classification") or _default_tax_classification(validated["category"]),
-        image_url=data.get("image_url"),
+        image_storage_path=image_storage_path,
     )
     db.session.add(product)
     db.session.flush()  # get product.id before commit
+    branch_product = BranchProduct(
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        product_id=product.id,
+        stock_quantity=validated.get("stock_quantity", 0),
+        low_stock_threshold=validated.get("low_stock_threshold", 0),
+        is_active=True,
+        is_archived=False,
+    )
+    db.session.add(branch_product)
+    db.session.flush()
 
-    _log_action(user_id, product.id, "create", after=_product_to_dict(product))
+    _log_action(user_id, product.id, "create", branch_id, after=_product_to_dict(product, branch_product))
     db.session.commit()
 
-    return jsonify(_product_to_dict(product)), 201
+    return jsonify(_product_to_dict(product, branch_product)), 201
 
 
 @products_bp.route("/<int:product_id>", methods=["PUT"])
@@ -174,12 +343,17 @@ def create_product():
 @roles_required("owner", "manager")
 def update_product(product_id):
     user_id = int(get_jwt_identity())
-    product = Product.query.filter_by(id=product_id, user_id=user_id).first()
-    if not product:
-        return jsonify({"error": "Product not found"}), 404
-
-    before = _product_to_dict(product)
     data = request.get_json() or {}
+    try:
+        branch_id = _branch_id(data)
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    result = _product_and_inventory(product_id, branch_id)
+    if not result:
+        return jsonify({"error": "Product not found"}), 404
+    product, branch_product = result
+
+    before = _product_to_dict(product, branch_product)
     if "stock_quantity" in data:
         return jsonify({
             "error": "Use inventory restock or adjustment endpoints to change stock quantity"
@@ -196,20 +370,36 @@ def update_product(product_id):
         return jsonify({"error": str(exc)}), 400
 
     for field in ["name", "category", "cut_type", "pricing_type", "price", "unit",
-                   "sku", "low_stock_threshold", "tax_classification", "image_url",
+                   "sku", "low_stock_threshold", "tax_classification",
                    "is_active"]:
         if field in data:
             setattr(product, field, validated[field] if field in validated else data[field])
+    if "image_storage_path" in data:
+        requested_image_path = data.get("image_storage_path")
+        if requested_image_path != product.image_storage_path:
+            try:
+                requested_image_path = validate_partitioned_image_path(
+                    requested_image_path,
+                    product.organization_id,
+                    branch_id,
+                )
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+        product.image_storage_path = requested_image_path
     if "cut_type" in validated:
         product.cut_type = validated["cut_type"]
+    if "low_stock_threshold" in validated:
+        branch_product.low_stock_threshold = validated["low_stock_threshold"]
+    if "is_active" in data:
+        branch_product.is_active = data["is_active"]
 
     product.updated_at = datetime.utcnow()
     db.session.flush()
 
-    _log_action(user_id, product.id, "update", before=before, after=_product_to_dict(product))
+    _log_action(user_id, product.id, "update", branch_id, before=before, after=_product_to_dict(product, branch_product))
     db.session.commit()
 
-    return jsonify(_product_to_dict(product)), 200
+    return jsonify(_product_to_dict(product, branch_product)), 200
 
 
 @products_bp.route("/<int:product_id>/archive", methods=["POST"])
@@ -217,16 +407,21 @@ def update_product(product_id):
 @roles_required("owner", "manager")
 def archive_product(product_id):
     user_id = int(get_jwt_identity())
-    product = Product.query.filter_by(id=product_id, user_id=user_id).first()
-    if not product:
+    try:
+        branch_id = _branch_id(request.get_json(silent=True) or {})
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    result = _product_and_inventory(product_id, branch_id)
+    if not result:
         return jsonify({"error": "Product not found"}), 404
+    product, branch_product = result
 
-    before = _product_to_dict(product)
-    product.is_archived = True
-    product.archived_at = datetime.utcnow()
+    before = _product_to_dict(product, branch_product)
+    branch_product.is_archived = True
+    branch_product.archived_at = datetime.utcnow()
     db.session.flush()
 
-    _log_action(user_id, product.id, "archive", before=before, after=_product_to_dict(product))
+    _log_action(user_id, product.id, "archive", branch_id, before=before, after=_product_to_dict(product, branch_product))
     db.session.commit()
 
     return jsonify({"message": "Product archived"}), 200
@@ -237,16 +432,21 @@ def archive_product(product_id):
 @roles_required("owner", "manager")
 def restore_product(product_id):
     user_id = int(get_jwt_identity())
-    product = Product.query.filter_by(id=product_id, user_id=user_id, is_archived=True).first()
-    if not product:
+    try:
+        branch_id = _branch_id(request.get_json(silent=True) or {})
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    result = _product_and_inventory(product_id, branch_id, archived=True)
+    if not result:
         return jsonify({"error": "Archived product not found"}), 404
+    product, branch_product = result
 
-    before = _product_to_dict(product)
-    product.is_archived = False
-    product.archived_at = None
+    before = _product_to_dict(product, branch_product)
+    branch_product.is_archived = False
+    branch_product.archived_at = None
     db.session.flush()
 
-    _log_action(user_id, product.id, "restore", before=before, after=_product_to_dict(product))
+    _log_action(user_id, product.id, "restore", branch_id, before=before, after=_product_to_dict(product, branch_product))
     db.session.commit()
 
     return jsonify({"message": "Product restored"}), 200
@@ -257,17 +457,26 @@ def restore_product(product_id):
 @roles_required("owner", "manager")
 def delete_product(product_id):
     user_id = int(get_jwt_identity())
-    product = Product.query.filter_by(id=product_id, user_id=user_id).first()
-    if not product:
+    try:
+        branch_id = _branch_id(request.get_json(silent=True) or {})
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    result = _product_and_inventory(product_id, branch_id)
+    if not result:
         return jsonify({"error": "Product not found"}), 404
+    product, branch_product = result
 
-    if not product.is_archived:
+    if not branch_product.is_archived:
         return jsonify({"error": "Product must be archived before permanent deletion"}), 400
 
-    before = _product_to_dict(product)
-    _log_action(user_id, product.id, "delete", before=before)
+    before = _product_to_dict(product, branch_product)
+    _log_action(user_id, product.id, "delete", branch_id, before=before)
 
-    db.session.delete(product)
+    db.session.delete(branch_product)
+    db.session.flush()
+    remaining_assignments = BranchProduct.query.filter_by(product_id=product.id).count()
+    if remaining_assignments == 0:
+        db.session.delete(product)
     db.session.commit()
 
     return jsonify({"message": "Product permanently deleted"}), 200

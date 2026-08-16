@@ -7,6 +7,7 @@ from app import create_app
 from models.audit_log import AuditLog
 from models.db import db
 from models.invoice import Invoice
+from models.membership import Membership
 from models.product import Product
 from models.user import User
 from services.business_time import business_today
@@ -37,7 +38,14 @@ def _register(client, email="owner@example.com", vat_status="non_vat"):
         "business_name": "Compliance Store",
         "vat_status": vat_status,
     }), 201)
-    return registered, {"Authorization": f"Bearer {registered['access_token']}"}
+    headers = {"Authorization": f"Bearer {registered['access_token']}"}
+    terminal = _json(client.get("/api/terminals/", headers=headers), 200)[0]
+    _json(client.post("/api/cashier-shifts/open", headers=headers, json={
+        "terminal_id": terminal["id"],
+        "branch_id": terminal["branch_id"],
+        "opening_cash": "0.00",
+    }), 201)
+    return registered, headers
 
 
 def _product(client, headers, name="Item", price="100.00", stock="10", tax_classification="standard"):
@@ -70,8 +78,8 @@ def _set_invoice_time(app, invoice_id, utc_dt):
 
 def _set_role(app, user_id, role):
     with app.app_context():
-        user = User.query.get(user_id)
-        user.role = role
+        membership = Membership.query.filter_by(user_id=user_id).one()
+        membership.role = role
         db.session.commit()
 
 

@@ -8,10 +8,11 @@ from models.user import User
 from services.business_time import business_day_utc_bounds, business_today, utc_now_naive
 
 
-def _aggregate_invoices(user_id, start_dt, end_dt):
+def _aggregate_invoices(organization_id, branch_id, start_dt, end_dt):
     """Sum up active invoices in the given datetime range."""
     invoices = Invoice.query.filter(
-        Invoice.user_id == user_id,
+        Invoice.organization_id == organization_id,
+        Invoice.branch_id == branch_id,
         Invoice.date_time >= start_dt,
         Invoice.date_time < end_dt,
     ).all()
@@ -51,7 +52,7 @@ def _aggregate_invoices(user_id, start_dt, end_dt):
     return totals
 
 
-def generate_x_reading(user_id, shift_date=None):
+def generate_x_reading(user_id, membership, branch_id, shift_date=None):
     """
     Snapshot of sales so far for the given date (default: today).
     Can be generated multiple times per shift — does not close anything.
@@ -62,10 +63,15 @@ def generate_x_reading(user_id, shift_date=None):
     user = User.query.get(user_id)
     start_dt, end_dt = business_day_utc_bounds(shift_date, user.business_day_cutoff)
 
-    totals = _aggregate_invoices(user_id, start_dt, end_dt)
+    totals = _aggregate_invoices(
+        membership.organization_id, branch_id, start_dt, end_dt
+    )
 
     reading = XReading(
         user_id=user_id,
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        generated_by_membership_id=membership.id,
         shift_date=shift_date,
         generated_at=utc_now_naive(),
         total_sales=totals["total_sales"],
@@ -85,7 +91,7 @@ def generate_x_reading(user_id, shift_date=None):
     return reading, totals
 
 
-def generate_z_reading(user_id, business_date=None):
+def generate_z_reading(user_id, membership, branch_id, business_date=None):
     """
     End-of-day report. Increments the Z-counter and accumulated grand total.
     Should be generated once per business day, after which no further sales
@@ -97,10 +103,15 @@ def generate_z_reading(user_id, business_date=None):
     user = User.query.get(user_id)
     start_dt, end_dt = business_day_utc_bounds(business_date, user.business_day_cutoff)
 
-    totals = _aggregate_invoices(user_id, start_dt, end_dt)
+    totals = _aggregate_invoices(
+        membership.organization_id, branch_id, start_dt, end_dt
+    )
 
     # Get previous Z-reading to compute accumulated grand total + z_counter
-    last_z = ZReading.query.filter_by(user_id=user_id).order_by(ZReading.id.desc()).first()
+    last_z = ZReading.query.filter_by(
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+    ).order_by(ZReading.id.desc()).first()
     prev_accumulated = last_z.accumulated_grand_total if last_z else Decimal("0")
     next_z_counter = (last_z.z_counter + 1) if last_z else 1
 
@@ -108,6 +119,9 @@ def generate_z_reading(user_id, business_date=None):
 
     reading = ZReading(
         user_id=user_id,
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        generated_by_membership_id=membership.id,
         business_date=business_date,
         generated_at=utc_now_naive(),
         total_sales=totals["total_sales"],

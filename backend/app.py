@@ -1,5 +1,5 @@
 import os
-from flask import Flask
+from flask import Flask, jsonify
 from flask_cors import CORS
 from dotenv import load_dotenv
 from models.db import db
@@ -67,6 +67,18 @@ def create_app(test_config=None):
     CORS(app, resources={r"/api/*": {"origins": allowed_origins}})
     jwt = JWTManager(app)
 
+    @jwt.user_lookup_loader
+    def load_authenticated_membership(_jwt_header, jwt_payload):
+        from services.auth_context import load_membership_from_jwt
+
+        return load_membership_from_jwt(jwt_payload)
+
+    @jwt.user_lookup_error_loader
+    def invalid_authenticated_membership(_jwt_header, _jwt_payload):
+        return jsonify({
+            "error": "Authentication context is inactive or invalid"
+        }), 401
+
     @jwt.token_in_blocklist_loader
     def token_in_blocklist(jwt_header, jwt_payload):
         from models.token_blocklist import TokenBlocklist
@@ -81,7 +93,7 @@ def create_app(test_config=None):
         if not identity or not issued_at:
             return False
 
-        user = User.query.get(int(identity))
+        user = db.session.get(User, int(identity), populate_existing=True)
         if not user or not user.tokens_revoked_before:
             return False
 
@@ -97,6 +109,8 @@ def create_app(test_config=None):
     from routes.readings import readings_bp
     from routes.dashboard import dashboard_bp
     from routes.compliance import compliance_bp
+    from routes.terminals import terminals_bp
+    from routes.cashier_shifts import cashier_shifts_bp
 
     app.register_blueprint(products_bp, url_prefix="/api/products")
     app.register_blueprint(invoices_bp, url_prefix="/api/invoices")
@@ -107,6 +121,8 @@ def create_app(test_config=None):
     app.register_blueprint(readings_bp, url_prefix="/api/readings")
     app.register_blueprint(dashboard_bp, url_prefix="/api/dashboard")
     app.register_blueprint(compliance_bp, url_prefix="/api/compliance")
+    app.register_blueprint(terminals_bp, url_prefix="/api/terminals")
+    app.register_blueprint(cashier_shifts_bp, url_prefix="/api/cashier-shifts")
 
     @app.route("/api/health")
     def health():

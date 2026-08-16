@@ -10,11 +10,14 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from models.db import db
+from models.branch_product import BranchProduct
 from models.product import Product
 from models.invoice import Invoice, InvoiceItem
 from models.user import User
 from models.ejournal import EJournalEntry
 from models.ejournal import ZReading
+from models.cashier_shift import CashierShift
+from models.terminal import Terminal
 from services.tax import resolve_tax_classification, compute_invoice_totals
 from services.business_time import (
     business_day_utc_bounds,
@@ -26,8 +29,58 @@ from services.business_time import (
 from services.compliance import add_audit_event, canonical_json, seller_snapshot
 from services.discounts import compute_statutory_discount
 from services.rbac import roles_required
+from services.auth_context import current_membership
+from services.tenant_scope import TenantScopeError, resolve_branch_id
 
 invoices_bp = Blueprint("invoices", __name__)
+
+
+def _invoice_query(branch_id=None):
+    membership = current_membership()
+    query = Invoice.query.filter_by(organization_id=membership.organization_id)
+    effective_branch_id = resolve_branch_id(branch_id, required=False)
+    if effective_branch_id is not None:
+        query = query.filter_by(branch_id=effective_branch_id)
+    return query
+
+
+def _sale_shift_context(membership, branch_id, requested_terminal_id):
+    query = CashierShift.query.filter_by(
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        cashier_membership_id=membership.id,
+        status="open",
+    )
+    if requested_terminal_id in (None, ""):
+        shifts = query.order_by(CashierShift.id).limit(2).with_for_update().all()
+        if len(shifts) > 1:
+            raise TenantScopeError(
+                "terminal_id is required when the cashier has multiple open shifts"
+            )
+        if not shifts:
+            raise TenantScopeError(
+                "An open cashier shift is required before completing a sale", 409
+            )
+        return shifts[0].terminal_id, shifts[0].id
+
+    try:
+        terminal_id = int(requested_terminal_id)
+    except (TypeError, ValueError) as exc:
+        raise TenantScopeError("terminal_id must be an integer") from exc
+    terminal = Terminal.query.filter_by(
+        id=terminal_id,
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        status="active",
+    ).first()
+    if not terminal:
+        raise TenantScopeError("Active terminal not found", 404)
+    shift = query.filter_by(terminal_id=terminal.id).with_for_update().first()
+    if not shift:
+        raise TenantScopeError(
+            "The acting membership has no open shift on this terminal", 409
+        )
+    return terminal.id, shift.id
 
 
 def _invoice_to_dict(inv: Invoice) -> dict:
@@ -35,6 +88,9 @@ def _invoice_to_dict(inv: Invoice) -> dict:
     reset_counter = int(seller.get("reset_counter") or 0)
     return {
         "id": inv.id,
+        "branch_id": inv.branch_id,
+        "terminal_id": inv.terminal_id,
+        "cashier_shift_id": inv.cashier_shift_id,
         "invoice_number": inv.invoice_number,
         "invoice_type": inv.invoice_type,
         "date_time": to_business_iso(inv.date_time),
@@ -89,13 +145,25 @@ def create_invoice():
     user_id = int(get_jwt_identity())
     user = User.query.filter_by(id=user_id).with_for_update().first()
     data = request.get_json() or {}
+    membership = current_membership()
+    try:
+        branch_id = resolve_branch_id(data.get("branch_id"), required=True)
+        terminal_id, cashier_shift_id = _sale_shift_context(
+            membership, branch_id, data.get("terminal_id")
+        )
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
 
     cart = data.get("items", [])
     if not cart:
         return jsonify({"error": "Cart is empty"}), 400
     
     today = business_today(user.business_day_cutoff)
-    existing_z = ZReading.query.filter_by(user_id=user_id, business_date=today).first()
+    existing_z = ZReading.query.filter_by(
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        business_date=today,
+    ).first()
     if existing_z:
         return jsonify({
             "error": "Z-Reading has already been generated for today. No further transactions can be recorded for this business date.",
@@ -117,18 +185,33 @@ def create_invoice():
     products_to_update = []
 
     for product_id, qty in quantities_by_product.items():
-        product = Product.query.filter_by(
-            id=product_id, user_id=user_id, is_archived=False
-        ).with_for_update().first()
-        if not product:
+        record = (
+            db.session.query(Product, BranchProduct)
+            .join(
+                BranchProduct,
+                (BranchProduct.product_id == Product.id)
+                & (BranchProduct.organization_id == Product.organization_id),
+            )
+            .filter(
+                Product.id == product_id,
+                Product.organization_id == membership.organization_id,
+                BranchProduct.branch_id == branch_id,
+                BranchProduct.is_archived.is_(False),
+                BranchProduct.is_active.is_(True),
+            )
+            .with_for_update()
+            .first()
+        )
+        if not record:
             return jsonify({"error": f"Product {product_id} not found"}), 404
+        product, branch_product = record
 
         if qty <= 0:
             return jsonify({"error": "Quantity must be greater than zero"}), 400
 
-        if product.stock_quantity < qty:
+        if branch_product.stock_quantity < qty:
             return jsonify({
-                "error": f"Insufficient stock for {product.name}. Available: {product.stock_quantity}{product.unit}"
+                "error": f"Insufficient stock for {product.name}. Available: {branch_product.stock_quantity}{product.unit}"
             }), 400
 
         unit_cost = Decimal(str(product.price))
@@ -143,7 +226,7 @@ def create_invoice():
             "line_total": line_total,
             "tax_line_classification": tax_cls,
         })
-        products_to_update.append((product, qty))
+        products_to_update.append((product, branch_product, qty))
 
     # --- Step 2: compute totals ---
     totals = compute_invoice_totals(
@@ -189,6 +272,11 @@ def create_invoice():
     # --- Step 4: create invoice record ---
     invoice = Invoice(
         user_id=user_id,
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        created_by_membership_id=membership.id,
+        terminal_id=terminal_id,
+        cashier_shift_id=cashier_shift_id,
         invoice_number=invoice_number,
         invoice_type=data.get("invoice_type", "cash"),
         date_time=utc_now_naive(),
@@ -233,17 +321,19 @@ def create_invoice():
         )
         db.session.add(item)
 
-    for product, qty in products_to_update:
-        before_stock = float(product.stock_quantity)
-        product.stock_quantity -= qty
+    for product, branch_product, qty in products_to_update:
+        before_stock = float(branch_product.stock_quantity)
+        branch_product.stock_quantity -= qty
+        product.stock_quantity = branch_product.stock_quantity
 
         add_audit_event(
             user_id=user_id,
             entity_type="product",
             entity_id=product.id,
             action="sale_deduction",
+            branch_id=branch_id,
             before={"stock_quantity": before_stock},
-            after={"stock_quantity": float(product.stock_quantity)},
+            after={"stock_quantity": float(branch_product.stock_quantity)},
         )
 
     db.session.flush()
@@ -251,6 +341,11 @@ def create_invoice():
     # --- Step 6: e-journal entry ---
     db.session.add(EJournalEntry(
         user_id=user_id,
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        terminal_id=terminal_id,
+        cashier_shift_id=cashier_shift_id,
+        created_by_membership_id=membership.id,
         entry_date=business_today(user.business_day_cutoff),
         entry_type="invoice",
         reference_id=invoice.id,
@@ -261,6 +356,7 @@ def create_invoice():
         entity_type="invoice",
         entity_id=invoice.id,
         action="create",
+        branch_id=branch_id,
         actor=user.email,
         terminal_id=user.machine_identification_number,
         after=_invoice_to_dict(invoice),
@@ -276,7 +372,13 @@ def create_invoice():
 @roles_required("owner", "manager", "cashier", "auditor")
 def list_invoices():
     user_id = int(get_jwt_identity())
-    query = Invoice.query.filter_by(user_id=user_id)
+    try:
+        branch_id = resolve_branch_id(
+            request.args.get("branch_id"), required=False
+        )
+        query = _invoice_query(branch_id)
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     date_value = request.args.get("date")
     start_value = request.args.get("start")
     end_value = request.args.get("end")
@@ -318,8 +420,14 @@ def export_invoices():
 
     user = User.query.get(user_id)
     start_dt, end_dt = business_day_utc_bounds(selected_date, user.business_day_cutoff)
-    invoices = Invoice.query.filter(
-        Invoice.user_id == user_id,
+    try:
+        branch_id = resolve_branch_id(
+            request.args.get("branch_id"), required=False
+        )
+        query = _invoice_query(branch_id)
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    invoices = query.filter(
         Invoice.date_time >= start_dt,
         Invoice.date_time <= end_dt,
     ).order_by(Invoice.date_time).all()
@@ -426,6 +534,7 @@ def export_invoices():
         entity_type="invoice_register",
         entity_id=int(selected_date.strftime("%Y%m%d")),
         action="export",
+        branch_id=branch_id,
         actor=user.email,
         terminal_id=user.machine_identification_number,
         after={"format": "xlsx", "business_date": selected_date},
@@ -443,8 +552,10 @@ def export_invoices():
 @jwt_required()
 @roles_required("owner", "manager", "cashier", "auditor")
 def get_invoice(invoice_id):
-    user_id = int(get_jwt_identity())
-    invoice = Invoice.query.filter_by(id=invoice_id, user_id=user_id).first()
+    try:
+        invoice = _invoice_query(request.args.get("branch_id")).filter_by(id=invoice_id).first()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     if not invoice:
         return jsonify({"error": "Invoice not found"}), 404
     return jsonify(_invoice_to_dict(invoice)), 200
@@ -455,15 +566,21 @@ def get_invoice(invoice_id):
 @roles_required("owner", "manager", "cashier")
 def void_invoice(invoice_id):
     user_id = int(get_jwt_identity())
-    invoice = Invoice.query.filter_by(id=invoice_id, user_id=user_id).first()
+    data = request.get_json() or {}
+    try:
+        invoice = _invoice_query(data.get("branch_id")).filter_by(id=invoice_id).first()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     if not invoice:
         return jsonify({"error": "Invoice not found"}), 404
+    membership = current_membership()
 
     if invoice.status == "voided":
         return jsonify({"error": "Invoice already voided"}), 409
     invoice_business_date = to_business_iso(invoice.date_time)[:10]
     existing_z = ZReading.query.filter_by(
-        user_id=user_id,
+        organization_id=membership.organization_id,
+        branch_id=invoice.branch_id,
         business_date=datetime.strptime(invoice_business_date, "%Y-%m-%d").date(),
     ).first()
     if existing_z:
@@ -471,7 +588,6 @@ def void_invoice(invoice_id):
             "error": "This business date is closed by a Z-Reading. Voids and other adjustments are no longer allowed."
         }), 409
 
-    data = request.get_json() or {}
     reason = (data.get("reason") or "").strip()
     if not reason:
         return jsonify({"error": "A void reason is required"}), 400
@@ -481,17 +597,34 @@ def void_invoice(invoice_id):
     # Restore stock for each item
     for item in invoice.items:
         if item.product_id:
-            product = Product.query.get(item.product_id)
-            if product:
-                before_stock = float(product.stock_quantity)
-                product.stock_quantity += item.quantity
+            record = (
+                db.session.query(Product, BranchProduct)
+                .join(
+                    BranchProduct,
+                    (BranchProduct.product_id == Product.id)
+                    & (BranchProduct.organization_id == Product.organization_id),
+                )
+                .filter(
+                    Product.id == item.product_id,
+                    Product.organization_id == invoice.organization_id,
+                    BranchProduct.branch_id == invoice.branch_id,
+                )
+                .with_for_update()
+                .first()
+            )
+            if record:
+                product, branch_product = record
+                before_stock = float(branch_product.stock_quantity)
+                branch_product.stock_quantity += item.quantity
+                product.stock_quantity = branch_product.stock_quantity
                 add_audit_event(
                     user_id=user_id,
                     entity_type="product",
                     entity_id=product.id,
                     action="void_restock",
+                    branch_id=invoice.branch_id,
                     before={"stock_quantity": before_stock},
-                    after={"stock_quantity": float(product.stock_quantity)},
+                    after={"stock_quantity": float(branch_product.stock_quantity)},
                 )
 
     invoice.status = "voided"
@@ -501,6 +634,9 @@ def void_invoice(invoice_id):
 
     db.session.add(EJournalEntry(
         user_id=user_id,
+        organization_id=invoice.organization_id,
+        branch_id=invoice.branch_id,
+        created_by_membership_id=membership.id,
         entry_date=business_today(user.business_day_cutoff),
         entry_type="void",
         reference_id=invoice.id,
@@ -511,6 +647,7 @@ def void_invoice(invoice_id):
         entity_type="invoice",
         entity_id=invoice.id,
         action="void",
+        branch_id=invoice.branch_id,
         actor=user.email,
         terminal_id=user.machine_identification_number,
         before=before,
@@ -607,8 +744,10 @@ section{{margin:8px 0}} @media print{{button{{display:none}}}}
 @jwt_required()
 @roles_required("owner", "manager", "cashier")
 def print_invoice(invoice_id):
-    user_id = int(get_jwt_identity())
-    invoice = Invoice.query.filter_by(id=invoice_id, user_id=user_id).first()
+    try:
+        invoice = _invoice_query(request.args.get("branch_id")).filter_by(id=invoice_id).first()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     if not invoice:
         return jsonify({"error": "Invoice not found"}), 404
     return Response(_invoice_html(invoice, False), mimetype="text/html")
@@ -619,7 +758,13 @@ def print_invoice(invoice_id):
 @roles_required("owner", "manager", "cashier")
 def reprint_invoice(invoice_id):
     user_id = int(get_jwt_identity())
-    invoice = Invoice.query.filter_by(id=invoice_id, user_id=user_id).with_for_update().first()
+    data = request.get_json(silent=True) or {}
+    try:
+        invoice = _invoice_query(data.get("branch_id")).filter_by(
+            id=invoice_id
+        ).with_for_update().first()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
     if not invoice:
         return jsonify({"error": "Invoice not found"}), 404
     user = User.query.get(user_id)
@@ -630,6 +775,7 @@ def reprint_invoice(invoice_id):
         entity_type="invoice",
         entity_id=invoice.id,
         action="reprint",
+        branch_id=invoice.branch_id,
         actor=user.email,
         terminal_id=user.machine_identification_number,
         after={

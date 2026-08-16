@@ -6,6 +6,15 @@ class Invoice(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    organization_id = db.Column(
+        db.Integer,
+        db.ForeignKey("organizations.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    branch_id = db.Column(db.Integer, nullable=True)
+    terminal_id = db.Column(db.Integer, nullable=True)
+    cashier_shift_id = db.Column(db.Integer, nullable=True)
+    created_by_membership_id = db.Column(db.Integer, nullable=True)
 
     invoice_number = db.Column(db.String(6), nullable=False)
     invoice_type = db.Column(db.String(10), default="cash")  # 'cash' or 'charge'
@@ -56,6 +65,35 @@ class Invoice(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint("user_id", "invoice_number", name="uq_invoice_user_number"),
+        db.ForeignKeyConstraint(
+            ["branch_id", "organization_id"],
+            ["branches.id", "branches.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_invoice_branch_org",
+        ),
+        db.ForeignKeyConstraint(
+            ["terminal_id", "organization_id", "branch_id"],
+            ["terminals.id", "terminals.organization_id", "terminals.branch_id"],
+            ondelete="RESTRICT",
+            name="fk_invoice_terminal_tenant",
+        ),
+        db.ForeignKeyConstraint(
+            ["cashier_shift_id", "organization_id", "branch_id", "terminal_id"],
+            [
+                "cashier_shifts.id",
+                "cashier_shifts.organization_id",
+                "cashier_shifts.branch_id",
+                "cashier_shifts.terminal_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_invoice_cashier_shift_tenant",
+        ),
+        db.ForeignKeyConstraint(
+            ["created_by_membership_id", "organization_id"],
+            ["memberships.id", "memberships.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_invoice_created_by_org",
+        ),
     )
 
 

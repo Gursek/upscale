@@ -11,6 +11,7 @@
     import { Input } from "$lib/components/ui/input";
     import { Label } from "$lib/components/ui/label";
     import { subscribeQueuedRequests, type QueuedRequest } from "$lib/offline-queue";
+    import { resolveProductImageUrls } from "$lib/product-images";
     import * as Select from "$lib/components/ui/select";
     import * as Sheet from "$lib/components/ui/sheet";
     import * as Dialog from "$lib/components/ui/dialog";
@@ -18,8 +19,27 @@
         ShoppingBasket, ShoppingCart, Trash2, Loader2, Search,
         Scale, FileBarChart, LayoutDashboard, LayoutGrid, Package, ReceiptText,
         Users, LogOut, Settings, Plus, Minus,
-        ScanLine, X, Ban, CloudOff
+        ScanLine, X, Ban, CloudOff, Clock3, Monitor
     } from "lucide-svelte";
+
+    type Terminal = {
+        id: number;
+        branch_id: number;
+        code: string;
+        name: string;
+        status: string;
+    };
+
+    type CashierShift = {
+        id: number;
+        branch_id: number;
+        terminal_id: number;
+        cashier_membership_id: number;
+        status: "open" | "closed";
+        business_date: string;
+        opened_at: string | null;
+        opening_cash: number;
+    };
 
     // --- State ---
     let products = $state<any[]>([]);
@@ -59,9 +79,33 @@
     let weightInputActive = $state(false);
     let queuedSales = $state<QueuedRequest[]>([]);
     let pendingSaleNotice = $state<{ id?: number; timestamp: number; total: number; lineCount: number } | null>(null);
+    let terminals = $state<Terminal[]>([]);
+    let shifts = $state<CashierShift[]>([]);
+    let selectedTerminalId = $state("");
+    let shiftLoading = $state(true);
+    let shiftError = $state("");
 
     // --- Derived ---
     let user = $derived($auth);
+    let ownOpenShifts = $derived(
+        shifts.filter((shift) =>
+            shift.status === "open" &&
+            shift.cashier_membership_id === user?.context.membership_id
+        )
+    );
+    let selectedTerminal = $derived(
+        terminals.find((terminal) => String(terminal.id) === selectedTerminalId) ?? null
+    );
+    let selectedShift = $derived(
+        ownOpenShifts.find((shift) => shift.terminal_id === selectedTerminal?.id) ?? null
+    );
+    let checkoutReady = $derived(Boolean(selectedTerminal && selectedShift));
+    let checkoutTerminalOptions = $derived(
+        ownOpenShifts.filter((shift) => {
+            const terminal = terminals.find((candidate) => candidate.id === shift.terminal_id);
+            return terminal && (!selectedTerminal || terminal.branch_id === selectedTerminal.branch_id);
+        })
+    );
 
     let categories = $derived(() => {
         const cats: string[] = ["all"];
@@ -153,7 +197,7 @@
     onMount(() => {
         const token = localStorage.getItem("access_token");
         if (!token) { goto("/login"); return; }
-        const refresh = () => loadProducts(false);
+        const refresh = () => loadPosContext(false);
         const unsubscribeQueue = subscribeQueuedRequests((requests) => {
             const previousNotice = pendingSaleNotice;
             queuedSales = requests;
@@ -164,7 +208,7 @@
             }
         });
         window.addEventListener("focus", refresh);
-        loadProducts();
+        void loadPosContext();
         return () => {
             unsubscribeQueue();
             window.removeEventListener("focus", refresh);
@@ -172,16 +216,85 @@
     });
 
     // --- Actions ---
+    function terminalStorageKey() {
+        return user?.context.membership_id
+            ? `upscale-active-terminal:${user.context.membership_id}`
+            : "upscale-active-terminal";
+    }
+
+    async function loadPosContext(showLoading = true) {
+        await loadShiftContext(showLoading);
+        await loadProducts(showLoading);
+    }
+
+    async function loadShiftContext(showLoading = true) {
+        if (showLoading) shiftLoading = true;
+        shiftError = "";
+        try {
+            const [terminalRows, shiftRows] = await Promise.all([
+                apiJson<Terminal[]>("/terminals/?status=active"),
+                apiJson<CashierShift[]>("/cashier-shifts/?status=open"),
+            ]);
+            terminals = terminalRows;
+            shifts = shiftRows;
+            const membershipId = user?.context.membership_id;
+            const actingShifts = shiftRows.filter((shift) =>
+                shift.status === "open" && shift.cashier_membership_id === membershipId
+            );
+            const savedTerminalId = sessionStorage.getItem(terminalStorageKey());
+            const validSelection = actingShifts.some((shift) =>
+                String(shift.terminal_id) === selectedTerminalId
+            )
+                ? selectedTerminalId
+                : actingShifts.some((shift) => String(shift.terminal_id) === savedTerminalId)
+                    ? savedTerminalId ?? ""
+                    : actingShifts[0]
+                        ? String(actingShifts[0].terminal_id)
+                        : "";
+            selectedTerminalId = validSelection;
+            if (validSelection) sessionStorage.setItem(terminalStorageKey(), validSelection);
+        } catch (e: any) {
+            terminals = [];
+            shifts = [];
+            selectedTerminalId = "";
+            shiftError = e.message || "Could not load terminal and shift status";
+        } finally {
+            shiftLoading = false;
+        }
+    }
+
     async function loadProducts(showLoading = true) {
         if (showLoading) loadingProducts = true;
         try {
-            products = await apiJson<any[]>("/products/");
+            const branchId = selectedTerminal?.branch_id ?? user?.context.branch_id;
+            if (!branchId) {
+                products = [];
+                cart.syncStock(products);
+                return;
+            }
+            const productRows = await apiJson<any[]>(`/products/?branch_id=${branchId}`);
+            products = await resolveProductImageUrls(productRows);
             cart.syncStock(products);
-        } catch {
-            error = "Failed to load products";
+        } catch (e: any) {
+            error = e.message || "Failed to load products";
         } finally {
             loadingProducts = false;
         }
+    }
+
+    async function selectTerminal(value: string) {
+        if (!value || value === selectedTerminalId) return;
+        const nextTerminal = terminals.find((terminal) => String(terminal.id) === value);
+        if (!nextTerminal) return;
+        if (cartItems.length > 0 && selectedTerminal?.branch_id !== nextTerminal.branch_id) {
+            error = "Clear the cart before switching to a terminal in another branch";
+            setTimeout(() => error = "", 4000);
+            return;
+        }
+        const branchChanged = selectedTerminal?.branch_id !== nextTerminal.branch_id;
+        selectedTerminalId = value;
+        sessionStorage.setItem(terminalStorageKey(), value);
+        if (branchChanged) await loadProducts();
     }
 
     function cartQuantity(productId: number) {
@@ -264,6 +377,11 @@
 
     function beginCheckout() {
         if (cartItems.length === 0) return;
+        if (!checkoutReady) {
+            error = "Open a cashier shift and select its terminal before charging a sale";
+            setTimeout(() => error = "", 5000);
+            return;
+        }
         cashTendered = payableTotal.toFixed(2);
         showBuyerFields = false;
         checkoutDialogOpen = true;
@@ -325,6 +443,12 @@
 
     async function checkout() {
         if (cartItems.length === 0) return;
+        if (!selectedTerminal || !selectedShift) {
+            checkoutDialogOpen = false;
+            error = "This terminal no longer has an open shift. Reopen a shift before charging.";
+            await loadShiftContext(false);
+            return;
+        }
         const tendered = Number(cashTendered);
         if (!Number.isFinite(tendered) || tendered < payableTotal) {
             error = "Cash received must cover the total amount due";
@@ -338,6 +462,8 @@
             const invoice = await apiJson<any>("/invoices/", {
                 method: "POST",
                 body: JSON.stringify({
+                    branch_id: selectedTerminal.branch_id,
+                    terminal_id: selectedTerminal.id,
                     items: cartItems.map((i) => ({
                         product_id: i.product_id,
                         quantity: i.quantity,
@@ -382,6 +508,10 @@
                 error = "";
             } else {
                 error = e.message;
+                if (String(e.message || "").toLowerCase().includes("shift")) {
+                    checkoutDialogOpen = false;
+                    await loadShiftContext(false);
+                }
             }
         } finally {
             checkoutLoading = false;
@@ -520,6 +650,9 @@
                     <span>{queueStatusLabel}</span>
                 </div>
             {/if}
+            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Cashier shifts" onclick={() => goto("/shifts")}>
+                <Clock3 class="size-4" />
+            </Button>
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Dashboard" onclick={() => goto("/dashboard")}>
                 <LayoutDashboard class="size-4" />
             </Button>
@@ -564,6 +697,45 @@
             {new Date(pendingSaleNotice.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.
             No invoice number or receipt exists until the server confirms it.
         </div>
+    {/if}
+    <div class="flex shrink-0 flex-col gap-2 border-b bg-card px-3 py-2 sm:flex-row sm:items-center" aria-live="polite">
+        <div class="flex min-w-0 flex-1 items-center gap-2">
+            <Monitor class="size-4 shrink-0 {checkoutReady ? 'text-green-700' : 'text-amber-700'}" />
+            {#if shiftLoading}
+                <span class="text-xs text-muted-foreground">Checking terminal and shift…</span>
+            {:else if checkoutReady}
+                <span class="truncate text-xs">
+                    <span class="font-semibold text-green-700">Shift open</span>
+                    · {selectedTerminal?.name} ({selectedTerminal?.code}) · Business date {selectedShift?.business_date}
+                </span>
+            {:else}
+                <span class="text-xs font-medium text-amber-800">No open shift. Sales are locked until a shift is opened.</span>
+            {/if}
+        </div>
+        {#if ownOpenShifts.length > 0}
+            <div class="flex items-center gap-2">
+                <span class="text-xs text-muted-foreground">Terminal</span>
+                <Select.Root type="single" value={selectedTerminalId} onValueChange={selectTerminal}>
+                    <Select.Trigger class="h-9 min-w-44" aria-label="Active checkout terminal">
+                        <span data-slot="select-value">{selectedTerminal?.name ?? "Select terminal"}</span>
+                    </Select.Trigger>
+                    <Select.Content>
+                        {#each ownOpenShifts as shift}
+                            {@const terminal = terminals.find((candidate) => candidate.id === shift.terminal_id)}
+                            {#if terminal}
+                                <Select.Item value={String(terminal.id)}>{terminal.name} ({terminal.code}) · Branch {terminal.branch_id}</Select.Item>
+                            {/if}
+                        {/each}
+                    </Select.Content>
+                </Select.Root>
+            </div>
+        {/if}
+        <Button variant="outline" size="sm" class="h-9" onclick={() => goto("/shifts")}>
+            {checkoutReady ? "Manage shift" : "Open shift"}
+        </Button>
+    </div>
+    {#if shiftError}
+        <div class="shrink-0 bg-destructive/10 px-4 py-1.5 text-center text-xs text-destructive" role="alert">{shiftError}</div>
     {/if}
 
     <!-- Main -->
@@ -978,7 +1150,7 @@
                 <Button
                     class="w-full h-11 text-sm font-semibold"
                     onclick={beginCheckout}
-                    disabled={cartItems.length === 0 || checkoutLoading}
+                    disabled={cartItems.length === 0 || checkoutLoading || !checkoutReady}
                     aria-busy={checkoutLoading}
                 >
                     {#if checkoutLoading}
@@ -1023,7 +1195,7 @@
                 >
                     <Ban class="size-5" />
                 </Button>
-                <Button class="h-14 px-5" onclick={beginCheckout} disabled={cartItems.length === 0 || checkoutLoading}>
+                <Button class="h-14 px-5" onclick={beginCheckout} disabled={cartItems.length === 0 || checkoutLoading || !checkoutReady}>
                     Charge
                 </Button>
             </div>
@@ -1148,7 +1320,7 @@
                         </Button>
                     {/if}
                     <Button class="w-full h-11" onclick={beginCheckout}
-                        disabled={cartItems.length === 0 || checkoutLoading}>
+                        disabled={cartItems.length === 0 || checkoutLoading || !checkoutReady}>
                         {#if checkoutLoading}
                             <Loader2 class="size-4 animate-spin mr-2" />
                         {/if}
@@ -1236,6 +1408,26 @@
         </Dialog.Header>
 
         <div class="space-y-4">
+            <div class="space-y-2">
+                <Label for="checkout-terminal">Checkout terminal</Label>
+                <Select.Root type="single" value={selectedTerminalId} onValueChange={selectTerminal}>
+                    <Select.Trigger id="checkout-terminal" class="h-11 w-full" aria-label="Checkout terminal">
+                        <span data-slot="select-value">
+                            {selectedTerminal ? `${selectedTerminal.name} (${selectedTerminal.code})` : "Select an open terminal"}
+                        </span>
+                    </Select.Trigger>
+                    <Select.Content>
+                        {#each checkoutTerminalOptions as shift}
+                            {@const terminal = terminals.find((candidate) => candidate.id === shift.terminal_id)}
+                            {#if terminal}
+                                <Select.Item value={String(terminal.id)}>{terminal.name} ({terminal.code})</Select.Item>
+                            {/if}
+                        {/each}
+                    </Select.Content>
+                </Select.Root>
+                <p class="text-xs text-muted-foreground">Invoice association: shift #{selectedShift?.id ?? "—"}, branch {selectedTerminal?.branch_id ?? "—"}.</p>
+            </div>
+
             <div class="grid grid-cols-2 gap-3">
                 <div class="rounded-xl bg-muted/50 border p-4">
                     <p class="text-xs text-muted-foreground">Amount due</p>
@@ -1300,7 +1492,7 @@
             <Button variant="outline" onclick={() => checkoutDialogOpen = false}>Cancel</Button>
             <Button
                 onclick={checkout}
-                disabled={checkoutLoading || (Number(cashTendered) || 0) < payableTotal ||
+                disabled={checkoutLoading || !checkoutReady || (Number(cashTendered) || 0) < payableTotal ||
                     (!!discountType && !discountIdNo.trim())}
                 aria-busy={checkoutLoading}
             >

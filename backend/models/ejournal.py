@@ -11,6 +11,15 @@ class EJournalEntry(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    organization_id = db.Column(
+        db.Integer,
+        db.ForeignKey("organizations.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    branch_id = db.Column(db.Integer, nullable=True)
+    terminal_id = db.Column(db.Integer, nullable=True)
+    cashier_shift_id = db.Column(db.Integer, nullable=True)
+    created_by_membership_id = db.Column(db.Integer, nullable=True)
 
     entry_date = db.Column(db.Date, nullable=False)
     entry_type = db.Column(db.String(20), nullable=False)  # 'invoice','void','x_reading','z_reading','adjustment'
@@ -19,12 +28,53 @@ class EJournalEntry(db.Model):
     snapshot_json = db.Column(db.Text, nullable=False)  # full record at time of entry
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ["branch_id", "organization_id"],
+            ["branches.id", "branches.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_ejournal_branch_org",
+        ),
+        db.ForeignKeyConstraint(
+            ["terminal_id", "organization_id", "branch_id"],
+            ["terminals.id", "terminals.organization_id", "terminals.branch_id"],
+            ondelete="RESTRICT",
+            name="fk_ejournal_terminal_tenant",
+        ),
+        db.ForeignKeyConstraint(
+            ["cashier_shift_id", "organization_id", "branch_id", "terminal_id"],
+            [
+                "cashier_shifts.id",
+                "cashier_shifts.organization_id",
+                "cashier_shifts.branch_id",
+                "cashier_shifts.terminal_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_ejournal_cashier_shift_tenant",
+        ),
+        db.ForeignKeyConstraint(
+            ["created_by_membership_id", "organization_id"],
+            ["memberships.id", "memberships.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_ejournal_created_by_org",
+        ),
+    )
+
 
 class XReading(db.Model):
     __tablename__ = "x_readings"
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    organization_id = db.Column(
+        db.Integer,
+        db.ForeignKey("organizations.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    branch_id = db.Column(db.Integer, nullable=True)
+    terminal_id = db.Column(db.Integer, nullable=True)
+    cashier_shift_id = db.Column(db.Integer, nullable=True)
+    generated_by_membership_id = db.Column(db.Integer, nullable=True)
 
     generated_at = db.Column(db.DateTime, default=datetime.utcnow)
     shift_date = db.Column(db.Date, nullable=False)
@@ -43,12 +93,52 @@ class XReading(db.Model):
     cash_sales = db.Column(db.Numeric(14, 2), default=0)
     reset_counter = db.Column(db.Integer, default=0)
 
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ["branch_id", "organization_id"],
+            ["branches.id", "branches.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_x_reading_branch_org",
+        ),
+        db.ForeignKeyConstraint(
+            ["terminal_id", "organization_id", "branch_id"],
+            ["terminals.id", "terminals.organization_id", "terminals.branch_id"],
+            ondelete="RESTRICT",
+            name="fk_x_reading_terminal_tenant",
+        ),
+        db.ForeignKeyConstraint(
+            ["cashier_shift_id", "organization_id", "branch_id", "terminal_id"],
+            [
+                "cashier_shifts.id",
+                "cashier_shifts.organization_id",
+                "cashier_shifts.branch_id",
+                "cashier_shifts.terminal_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_x_reading_cashier_shift_tenant",
+        ),
+        db.ForeignKeyConstraint(
+            ["generated_by_membership_id", "organization_id"],
+            ["memberships.id", "memberships.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_x_reading_generated_by_org",
+        ),
+    )
+
 
 class ZReading(db.Model):
     __tablename__ = "z_readings"
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    organization_id = db.Column(
+        db.Integer,
+        db.ForeignKey("organizations.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    branch_id = db.Column(db.Integer, nullable=True)
+    terminal_id = db.Column(db.Integer, nullable=True)
+    generated_by_membership_id = db.Column(db.Integer, nullable=True)
 
     generated_at = db.Column(db.DateTime, default=datetime.utcnow)
     business_date = db.Column(db.Date, nullable=False)
@@ -72,4 +162,22 @@ class ZReading(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint("user_id", "business_date", name="uq_z_reading_user_business_date"),
+        db.ForeignKeyConstraint(
+            ["branch_id", "organization_id"],
+            ["branches.id", "branches.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_z_reading_branch_org",
+        ),
+        db.ForeignKeyConstraint(
+            ["terminal_id", "organization_id", "branch_id"],
+            ["terminals.id", "terminals.organization_id", "terminals.branch_id"],
+            ondelete="RESTRICT",
+            name="fk_z_reading_terminal_tenant",
+        ),
+        db.ForeignKeyConstraint(
+            ["generated_by_membership_id", "organization_id"],
+            ["memberships.id", "memberships.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_z_reading_generated_by_org",
+        ),
     )

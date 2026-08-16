@@ -1,0 +1,261 @@
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+
+from flask import Blueprint, jsonify, request
+from flask_jwt_extended import get_jwt_identity, jwt_required
+from sqlalchemy.exc import IntegrityError
+
+from models.branch import Branch
+from models.cashier_shift import CashierShift
+from models.db import db
+from models.invoice import Invoice
+from models.membership import Membership
+from models.terminal import Terminal
+from services.auth_context import current_membership, membership_is_active
+from services.business_time import business_today
+from services.compliance import add_audit_event
+from services.rbac import roles_required
+from services.tenant_scope import TenantScopeError, resolve_branch_id
+
+
+cashier_shifts_bp = Blueprint("cashier_shifts", __name__)
+
+
+def _money(value, field_name, *, required=True):
+    if value is None and not required:
+        return None
+    try:
+        amount = Decimal(str(value)).quantize(Decimal("0.01"))
+        if not amount.is_finite():
+            raise InvalidOperation
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError(f"{field_name} must be a valid amount") from exc
+    if amount < 0:
+        raise ValueError(f"{field_name} cannot be negative")
+    return amount
+
+
+def _shift_to_dict(shift):
+    return {
+        "id": shift.id,
+        "organization_id": shift.organization_id,
+        "branch_id": shift.branch_id,
+        "terminal_id": shift.terminal_id,
+        "cashier_membership_id": shift.cashier_membership_id,
+        "opened_by_membership_id": shift.opened_by_membership_id,
+        "closed_by_membership_id": shift.closed_by_membership_id,
+        "business_date": shift.business_date.isoformat(),
+        "status": shift.status,
+        "opened_at": shift.opened_at.isoformat() if shift.opened_at else None,
+        "closed_at": shift.closed_at.isoformat() if shift.closed_at else None,
+        "opening_cash": float(shift.opening_cash or 0),
+        "expected_cash": (
+            float(shift.expected_cash) if shift.expected_cash is not None else None
+        ),
+        "counted_cash": (
+            float(shift.counted_cash) if shift.counted_cash is not None else None
+        ),
+        "cash_variance": (
+            float(shift.cash_variance) if shift.cash_variance is not None else None
+        ),
+        "notes": shift.notes,
+    }
+
+
+def _shift_query(branch_id=None):
+    membership = current_membership()
+    query = CashierShift.query.filter_by(
+        organization_id=membership.organization_id
+    )
+    effective_branch_id = resolve_branch_id(branch_id, required=False)
+    if effective_branch_id is not None:
+        query = query.filter_by(branch_id=effective_branch_id)
+    return query
+
+
+def _eligible_cashier(membership_id, organization_id, branch_id):
+    membership = Membership.query.filter_by(
+        id=membership_id,
+        organization_id=organization_id,
+        status="active",
+    ).first()
+    if not membership_is_active(membership):
+        return None
+    if membership.role == "auditor":
+        return None
+    if membership.branch_id not in (None, branch_id):
+        return None
+    return membership
+
+
+@cashier_shifts_bp.route("/", methods=["GET"])
+@jwt_required()
+@roles_required("owner", "manager", "cashier", "auditor")
+def list_shifts():
+    membership = current_membership()
+    try:
+        query = _shift_query(request.args.get("branch_id"))
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    status = request.args.get("status")
+    if status:
+        if status not in {"open", "closed"}:
+            return jsonify({"error": "Invalid shift status"}), 400
+        query = query.filter_by(status=status)
+    terminal_id = request.args.get("terminal_id", type=int)
+    if terminal_id:
+        query = query.filter_by(terminal_id=terminal_id)
+    if membership.role == "cashier":
+        query = query.filter_by(cashier_membership_id=membership.id)
+    shifts = query.order_by(CashierShift.opened_at.desc()).all()
+    return jsonify([_shift_to_dict(shift) for shift in shifts]), 200
+
+
+@cashier_shifts_bp.route("/<int:shift_id>", methods=["GET"])
+@jwt_required()
+@roles_required("owner", "manager", "cashier", "auditor")
+def get_shift(shift_id):
+    membership = current_membership()
+    try:
+        shift = _shift_query(request.args.get("branch_id")).filter_by(
+            id=shift_id
+        ).first()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    if not shift:
+        return jsonify({"error": "Cashier shift not found"}), 404
+    if membership.role == "cashier" and shift.cashier_membership_id != membership.id:
+        return jsonify({"error": "Cashier shift not found"}), 404
+    return jsonify(_shift_to_dict(shift)), 200
+
+
+@cashier_shifts_bp.route("/open", methods=["POST"])
+@jwt_required()
+@roles_required("owner", "manager", "cashier")
+def open_shift():
+    user_id = int(get_jwt_identity())
+    actor = current_membership()
+    data = request.get_json(silent=True) or {}
+    try:
+        branch_id = resolve_branch_id(data.get("branch_id"), required=True)
+        opening_cash = _money(data.get("opening_cash", 0), "opening_cash")
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    terminal = Terminal.query.filter_by(
+        id=data.get("terminal_id"),
+        organization_id=actor.organization_id,
+        branch_id=branch_id,
+        status="active",
+    ).with_for_update().first()
+    if not terminal:
+        return jsonify({"error": "Active terminal not found"}), 404
+
+    requested_cashier_id = data.get("cashier_membership_id") or actor.id
+    try:
+        requested_cashier_id = int(requested_cashier_id)
+    except (TypeError, ValueError):
+        return jsonify({"error": "cashier_membership_id must be an integer"}), 400
+    if actor.role == "cashier" and requested_cashier_id != actor.id:
+        return jsonify({"error": "Cashiers may only open their own shift"}), 403
+    cashier = _eligible_cashier(
+        requested_cashier_id, actor.organization_id, branch_id
+    )
+    if not cashier:
+        return jsonify({"error": "Cashier membership is unavailable for this branch"}), 404
+
+    existing = CashierShift.query.filter_by(
+        terminal_id=terminal.id, status="open"
+    ).first()
+    if existing:
+        return jsonify({
+            "error": "Terminal already has an open shift",
+            "shift_id": existing.id,
+        }), 409
+
+    branch = db.session.get(Branch, branch_id)
+    shift = CashierShift(
+        organization_id=actor.organization_id,
+        branch_id=branch_id,
+        terminal_id=terminal.id,
+        cashier_membership_id=cashier.id,
+        opened_by_membership_id=actor.id,
+        business_date=business_today(branch.business_day_cutoff),
+        opening_cash=opening_cash,
+        notes=(str(data.get("notes") or "").strip() or None),
+        status="open",
+    )
+    db.session.add(shift)
+    try:
+        db.session.flush()
+        add_audit_event(
+            user_id=user_id,
+            entity_type="cashier_shift",
+            entity_id=shift.id,
+            action="open",
+            branch_id=branch_id,
+            after=_shift_to_dict(shift),
+        )
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"error": "Terminal already has an open shift"}), 409
+    return jsonify(_shift_to_dict(shift)), 201
+
+
+@cashier_shifts_bp.route("/<int:shift_id>/close", methods=["POST"])
+@jwt_required()
+@roles_required("owner", "manager")
+def close_shift(shift_id):
+    user_id = int(get_jwt_identity())
+    actor = current_membership()
+    data = request.get_json(silent=True) or {}
+    try:
+        shift = _shift_query(data.get("branch_id")).filter_by(
+            id=shift_id
+        ).with_for_update().first()
+        counted_cash = _money(data.get("counted_cash"), "counted_cash")
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not shift:
+        return jsonify({"error": "Cashier shift not found"}), 404
+    if shift.status != "open":
+        return jsonify({"error": "Cashier shift is already closed"}), 409
+
+    cash_sales = db.session.query(
+        db.func.coalesce(db.func.sum(Invoice.total_amount), 0)
+    ).filter(
+        Invoice.organization_id == shift.organization_id,
+        Invoice.branch_id == shift.branch_id,
+        Invoice.cashier_shift_id == shift.id,
+        Invoice.payment_mode == "cash",
+        Invoice.status == "active",
+    ).scalar()
+    expected_cash = Decimal(str(shift.opening_cash or 0)) + Decimal(str(cash_sales or 0))
+    before = _shift_to_dict(shift)
+    shift.expected_cash = expected_cash
+    shift.counted_cash = counted_cash
+    shift.cash_variance = counted_cash - expected_cash
+    shift.status = "closed"
+    shift.closed_at = datetime.now(timezone.utc)
+    shift.closed_by_membership_id = actor.id
+    close_notes = str(data.get("notes") or "").strip()
+    if close_notes:
+        shift.notes = "\n".join(filter(None, [shift.notes, close_notes]))
+
+    db.session.flush()
+    add_audit_event(
+        user_id=user_id,
+        entity_type="cashier_shift",
+        entity_id=shift.id,
+        action="close",
+        branch_id=shift.branch_id,
+        before=before,
+        after=_shift_to_dict(shift),
+    )
+    db.session.commit()
+    return jsonify(_shift_to_dict(shift)), 200

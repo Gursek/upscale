@@ -8,8 +8,11 @@ from flask_jwt_extended import get_jwt_identity, jwt_required
 import requests
 
 from models.db import db
+from models.branch import Branch
+from models.membership import Membership
 from models.scale_reading import ScaleReading
 from models.user import User
+from services.auth_context import active_memberships_for_user, current_membership
 
 scale_bp = Blueprint("scale", __name__)
 
@@ -50,6 +53,32 @@ def _configured_scale_user():
     return None
 
 
+def _scale_tenant_context(user):
+    configured_membership_id = os.getenv("SCALE_INGEST_MEMBERSHIP_ID")
+    if configured_membership_id:
+        try:
+            membership = Membership.query.filter_by(
+                id=int(configured_membership_id), user_id=user.id, status="active"
+            ).first()
+        except (TypeError, ValueError):
+            membership = None
+        candidates = [membership] if membership else []
+    else:
+        candidates = active_memberships_for_user(user)
+    if len(candidates) != 1:
+        return None, None
+
+    membership = candidates[0]
+    if membership.branch_id is not None:
+        return membership, membership.branch_id
+    branches = Branch.query.filter_by(
+        organization_id=membership.organization_id, status="active"
+    ).limit(2).all()
+    if len(branches) != 1:
+        return None, None
+    return membership, branches[0].id
+
+
 @scale_bp.route("/readings", methods=["POST"])
 def ingest_scale_reading():
     """Receive a stable, calibrated reading pushed outward by the Raspberry Pi."""
@@ -76,6 +105,11 @@ def ingest_scale_reading():
         user = User.query.filter_by(email=str(data["user_email"]).strip().lower()).first()
     if not user:
         return jsonify({"error": "Scale account was not found"}), 404
+    membership, branch_id = _scale_tenant_context(user)
+    if not membership:
+        return jsonify({
+            "error": "Scale tenant binding is ambiguous or inactive"
+        }), 503
 
     device_id = str(data.get("device_id") or "raspberry-pi").strip()[:100]
     configured_device_id = (os.getenv("SCALE_DEVICE_ID") or "").strip()
@@ -106,6 +140,8 @@ def ingest_scale_reading():
 
     reading = ScaleReading(
         user_id=user.id,
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
         device_id=device_id,
         weight_kg=weight,
         captured_at=captured_at,
@@ -124,8 +160,11 @@ def ingest_scale_reading():
 @scale_bp.route("/read", methods=["GET"])
 @jwt_required()
 def read_scale():
-    user_id = int(get_jwt_identity())
-    reading = ScaleReading.query.filter_by(user_id=user_id).order_by(
+    membership = current_membership()
+    query = ScaleReading.query.filter_by(organization_id=membership.organization_id)
+    if membership.branch_id is not None:
+        query = query.filter_by(branch_id=membership.branch_id)
+    reading = query.order_by(
         ScaleReading.captured_at.desc(),
         ScaleReading.id.desc(),
     ).first()

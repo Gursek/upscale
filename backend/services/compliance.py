@@ -35,9 +35,18 @@ def add_audit_event(
     action: str,
     actor: str | None = None,
     terminal_id: str | None = None,
+    membership=None,
+    branch_id: int | None = None,
     before=None,
     after=None,
 ) -> AuditLog:
+    if membership is None and has_request_context():
+        try:
+            from services.auth_context import current_membership
+
+            membership = current_membership()
+        except (RuntimeError, AttributeError):
+            membership = None
     if actor is None or terminal_id is None:
         from models.user import User
 
@@ -46,11 +55,15 @@ def add_audit_event(
         terminal_id = terminal_id or (
             owner.machine_identification_number if owner else None
         )
-    previous = (
-        AuditLog.query.filter(
-            AuditLog.user_id == user_id,
-            AuditLog.event_hash.isnot(None),
+    previous_query = AuditLog.query.filter(AuditLog.event_hash.isnot(None))
+    if membership:
+        previous_query = previous_query.filter(
+            AuditLog.organization_id == membership.organization_id
         )
+    else:
+        previous_query = previous_query.filter(AuditLog.user_id == user_id)
+    previous = (
+        previous_query
         .order_by(AuditLog.id.desc())
         .with_for_update()
         .first()
@@ -72,6 +85,13 @@ def add_audit_event(
     event_hash = hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
     entry = AuditLog(
         user_id=user_id,
+        organization_id=membership.organization_id if membership else None,
+        branch_id=(
+            branch_id
+            if branch_id is not None
+            else (membership.branch_id if membership else None)
+        ),
+        actor_membership_id=membership.id if membership else None,
         entity_type=entity_type,
         entity_id=entity_id,
         action=action,

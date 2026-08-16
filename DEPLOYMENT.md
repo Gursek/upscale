@@ -108,6 +108,24 @@ Database migrations are skipped by default. Set `RUN_MIGRATIONS=true` only for
 the deployment that should apply the checked-in Alembic migrations, verify the
 database hostname printed in the Render log, then return the flag to `false`.
 
+### Tenant-authentication cutover notice
+
+The tenant cutover intentionally invalidates every JWT issued before scoped
+membership claims were introduced. For the Step 8 staging/production cutover:
+
+1. Announce a mandatory sign-in immediately after deployment and schedule the
+   change outside an active cashier transaction window.
+2. Clear/revoke existing sessions and make sure no queued offline sale is still
+   using a pre-cutover access token.
+3. Verify the frontend handles the first `401` by clearing both stored tokens
+   and returning the operator to the login screen with no cached account data.
+4. Sign in with single- and multi-membership test accounts; confirm the latter
+   receives no scoped token until an organization/branch context is selected.
+5. Decode a test token locally and confirm it contains `membership_id`,
+   `organization_id`, and the applicable `branch_id`, but no role claim.
+6. Deactivate the test membership and confirm both its access and refresh tokens
+   are immediately rejected before reopening cashier access.
+
 For local setup from the repository root, install dependencies with
 `pip install -r backend/requirements.txt`. Copy `backend/.env.example` to
 `backend/.env` for backend settings. The frontend intentionally keeps a separate

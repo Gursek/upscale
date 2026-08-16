@@ -23,8 +23,30 @@ def main() -> int:
     bucket_url = f"{supabase_url}/storage/v1/bucket/{bucket}"
     response = requests.get(bucket_url, headers=headers, timeout=30)
 
+    bucket_settings = {
+        "public": False,
+        "file_size_limit": 5 * 1024 * 1024,
+        "allowed_mime_types": ["image/png", "image/jpeg", "image/webp"],
+    }
+
     if response.status_code == 200:
-        print(f"Supabase Storage bucket already exists: {bucket}")
+        existing = response.json()
+        if existing.get("public") is False:
+            print(f"Private Supabase Storage bucket already exists: {bucket}")
+            return 0
+        update_response = requests.put(
+            bucket_url,
+            headers=headers,
+            json={"id": bucket, "name": bucket, **bucket_settings},
+            timeout=30,
+        )
+        if update_response.status_code not in (200, 201):
+            print(
+                f"Could not make Storage bucket private: {update_response.status_code}",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"Updated Supabase Storage bucket to private: {bucket}")
         return 0
 
     if response.status_code != 404:
@@ -37,9 +59,7 @@ def main() -> int:
         json={
             "id": bucket,
             "name": bucket,
-            "public": True,
-            "file_size_limit": 5 * 1024 * 1024,
-            "allowed_mime_types": ["image/png", "image/jpeg", "image/webp"],
+            **bucket_settings,
         },
         timeout=30,
     )

@@ -14,6 +14,16 @@
     let password = $state("");
     let error = $state("");
     let loading = $state(false);
+    let availableContexts = $state<LoginContext[]>([]);
+
+    interface LoginContext {
+        membership_id: number;
+        organization_id: number;
+        organization_name: string;
+        branch_id: number | null;
+        branch_name: string | null;
+        role: string;
+    }
 
     let resetOpen = $state(false);
     let resetEmail = $state("");
@@ -24,14 +34,25 @@
     let resetLoading = $state(false);
     let resetStep = $state<"email" | "otp">("email");
 
-    async function handleLogin() {
+    async function handleLogin(context?: LoginContext) {
         error = "";
         loading = true;
         try {
             const res = await apiJson<any>("/auth/login", {
                 method: "POST",
-                body: JSON.stringify({ email, password }),
+                body: JSON.stringify({
+                    email,
+                    password,
+                    ...(context ? {
+                        membership_id: context.membership_id,
+                        ...(context.branch_id !== null ? { branch_id: context.branch_id } : {}),
+                    } : {}),
+                }),
             });
+            if (res.requires_context_selection) {
+                availableContexts = res.contexts ?? [];
+                return;
+            }
             auth.login(res.user, res.access_token, res.refresh_token);
             goto("/dashboard");
         } catch (e: any) {
@@ -39,6 +60,11 @@
         } finally {
             loading = false;
         }
+    }
+
+    function returnToCredentials() {
+        availableContexts = [];
+        error = "";
     }
 
     async function requestReset() {
@@ -139,8 +165,12 @@
 
             <Card.Root class="border-primary/10 shadow-xl">
                 <Card.Header>
-                    <Card.Title>Welcome back</Card.Title>
-                    <Card.Description>Sign in to continue to your cashier dashboard.</Card.Description>
+                    <Card.Title>{availableContexts.length ? "Choose access context" : "Welcome back"}</Card.Title>
+                    <Card.Description>
+                        {availableContexts.length
+                            ? "Select the organization or branch you want to use for this session."
+                            : "Sign in to continue to your cashier dashboard."}
+                    </Card.Description>
                 </Card.Header>
                 <Card.Content class="space-y-4">
                     {#if error}
@@ -149,24 +179,45 @@
                         </div>
                     {/if}
 
-                    <div class="space-y-2">
-                        <Label for="email">Email</Label>
-                        <Input id="email" type="email" placeholder="you@example.com" bind:value={email} autocomplete="email" />
-                    </div>
-
-                    <div class="space-y-2">
-                        <div class="flex items-center justify-between gap-3">
-                            <Label for="password">Password</Label>
-                            <button type="button" class="text-xs text-primary underline-offset-4 hover:underline" onclick={() => { resetEmail = email; resetOpen = true; }}>
-                                Forgot password?
-                            </button>
+                    {#if availableContexts.length}
+                        <div class="space-y-3" aria-label="Available access contexts">
+                            {#each availableContexts as context}
+                                <button
+                                    type="button"
+                                    class="w-full rounded-lg border p-4 text-left transition-colors hover:border-primary hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    onclick={() => handleLogin(context)}
+                                    disabled={loading}
+                                >
+                                    <span class="block font-medium">{context.organization_name}</span>
+                                    <span class="mt-1 block text-sm text-muted-foreground">
+                                        {context.branch_name ?? "All branches"} · {context.role}
+                                    </span>
+                                </button>
+                            {/each}
                         </div>
-                        <Input id="password" type="password" placeholder="Enter your password" bind:value={password} autocomplete="current-password" />
-                    </div>
+                        <Button variant="outline" class="w-full" onclick={returnToCredentials} disabled={loading}>
+                            Back to sign in
+                        </Button>
+                    {:else}
+                        <div class="space-y-2">
+                            <Label for="email">Email</Label>
+                            <Input id="email" type="email" placeholder="you@example.com" bind:value={email} autocomplete="email" />
+                        </div>
 
-                    <Button class="h-11 w-full" onclick={handleLogin} disabled={loading || !email || !password} aria-busy={loading}>
-                        {#if loading}<Loader2 class="mr-2 size-4 animate-spin" />Signing in...{:else}Sign in{/if}
-                    </Button>
+                        <div class="space-y-2">
+                            <div class="flex items-center justify-between gap-3">
+                                <Label for="password">Password</Label>
+                                <button type="button" class="text-xs text-primary underline-offset-4 hover:underline" onclick={() => { resetEmail = email; resetOpen = true; }}>
+                                    Forgot password?
+                                </button>
+                            </div>
+                            <Input id="password" type="password" placeholder="Enter your password" bind:value={password} autocomplete="current-password" />
+                        </div>
+
+                        <Button class="h-11 w-full" onclick={() => handleLogin()} disabled={loading || !email || !password} aria-busy={loading}>
+                            {#if loading}<Loader2 class="mr-2 size-4 animate-spin" />Signing in...{:else}Sign in{/if}
+                        </Button>
+                    {/if}
                 </Card.Content>
             </Card.Root>
 

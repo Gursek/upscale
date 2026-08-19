@@ -16,6 +16,7 @@ from services.business_time import business_today
 from services.compliance import add_audit_event
 from services.rbac import roles_required
 from services.tenant_scope import TenantScopeError, resolve_branch_id
+from services.shift_reconciliation import shift_reconciliation
 
 
 cashier_shifts_bp = Blueprint("cashier_shifts", __name__)
@@ -35,8 +36,8 @@ def _money(value, field_name, *, required=True):
     return amount
 
 
-def _shift_to_dict(shift):
-    return {
+def _shift_to_dict(shift, *, include_adjustments=False):
+    result = {
         "id": shift.id,
         "organization_id": shift.organization_id,
         "branch_id": shift.branch_id,
@@ -60,6 +61,10 @@ def _shift_to_dict(shift):
         ),
         "notes": shift.notes,
     }
+    result["reconciliation"] = shift_reconciliation(
+        shift, include_adjustments=include_adjustments
+    )
+    return result
 
 
 def _shift_query(branch_id=None):
@@ -126,7 +131,7 @@ def get_shift(shift_id):
         return jsonify({"error": "Cashier shift not found"}), 404
     if membership.role == "cashier" and shift.cashier_membership_id != membership.id:
         return jsonify({"error": "Cashier shift not found"}), 404
-    return jsonify(_shift_to_dict(shift)), 200
+    return jsonify(_shift_to_dict(shift, include_adjustments=True)), 200
 
 
 @cashier_shifts_bp.route("/open", methods=["POST"])

@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, datetime, timezone
+from uuid import uuid4
 
 import pytest
 
@@ -170,7 +171,11 @@ def test_shift_close_requires_manager_and_computes_expected_cash_from_bound_sale
     })
     assert product.status_code == 201, product.get_json()
     invoice = client.post("/api/invoices/", headers=cashier_headers, json={
+        "branch_id": terminal["branch_id"],
         "terminal_id": terminal["id"],
+        "cashier_shift_id": opened["id"],
+        "client_transaction_id": str(uuid4()),
+        "client_captured_at": datetime.now(timezone.utc).isoformat(),
         "items": [{"product_id": product.get_json()["id"], "quantity": 1}],
         "cash_tendered": "50.00",
     })
@@ -201,7 +206,11 @@ def test_shift_close_requires_manager_and_computes_expected_cash_from_bound_sale
         json={"counted_cash": "130.00"},
     ).status_code == 409
     assert client.post("/api/invoices/", headers=cashier_headers, json={
+        "branch_id": terminal["branch_id"],
         "terminal_id": terminal["id"],
+        "cashier_shift_id": opened["id"],
+        "client_transaction_id": str(uuid4()),
+        "client_captured_at": datetime.now(timezone.utc).isoformat(),
         "items": [{"product_id": product.get_json()["id"], "quantity": 1}],
         "cash_tendered": "50.00",
     }).status_code == 409
@@ -220,12 +229,17 @@ def test_invoice_requires_an_open_cashier_shift(terminal_app):
     })
     assert product.status_code == 201, product.get_json()
 
+    terminal = client.get(
+        "/api/terminals/", headers=account["headers"]
+    ).get_json()[0]
     response = client.post("/api/invoices/", headers=account["headers"], json={
+        "branch_id": terminal["branch_id"],
+        "terminal_id": terminal["id"],
         "items": [{"product_id": product.get_json()["id"], "quantity": 1}],
         "cash_tendered": "50.00",
     })
     assert response.status_code == 409
-    assert "open cashier shift" in response.get_json()["error"].lower()
+    assert response.get_json()["code"] == "OPEN_CASHIER_SHIFT_REQUIRED"
     with terminal_app.app_context():
         assert Invoice.query.filter_by(
             organization_id=account["organization_id"]

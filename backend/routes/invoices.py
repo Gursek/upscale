@@ -1,9 +1,10 @@
-from flask import Blueprint, request, jsonify, send_file, Response
+from flask import Blueprint, current_app, request, jsonify, send_file, Response
 from flask_jwt_extended import jwt_required, get_jwt_identity
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
 import json
+from sqlalchemy.exc import IntegrityError
 from html import escape
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -31,8 +32,26 @@ from services.discounts import compute_statutory_discount
 from services.rbac import roles_required
 from services.auth_context import current_membership
 from services.tenant_scope import TenantScopeError, resolve_branch_id
+from services.invoice_submission import (
+    InvoiceSubmissionError,
+    normalize_invoice_submission,
+    resolve_checkout_contract,
+)
+from services.shift_reconciliation import (
+    adjustment_to_dict,
+    append_post_close_void_adjustment,
+    shift_reconciliation,
+)
 
 invoices_bp = Blueprint("invoices", __name__)
+
+
+class SaleShiftContextError(ValueError):
+    def __init__(self, message, status_code, code, *, manager_review_required=False):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.manager_review_required = manager_review_required
 
 
 def _invoice_query(branch_id=None):
@@ -44,7 +63,44 @@ def _invoice_query(branch_id=None):
     return query
 
 
-def _sale_shift_context(membership, branch_id, requested_terminal_id):
+def _sale_shift_context(membership, branch_id, terminal_id, cashier_shift_id):
+    shift = CashierShift.query.filter_by(
+        id=cashier_shift_id,
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        cashier_membership_id=membership.id,
+    ).with_for_update().first()
+    if not shift:
+        raise SaleShiftContextError(
+            "Cashier shift not found", 404, "CASHIER_SHIFT_NOT_FOUND"
+        )
+    if shift.terminal_id != terminal_id:
+        raise SaleShiftContextError(
+            "cashier_shift_id does not belong to terminal_id",
+            400,
+            "SHIFT_TERMINAL_MISMATCH",
+        )
+    if shift.status != "open":
+        raise SaleShiftContextError(
+            "The original cashier shift is closed. Manager review is required; no invoice was created.",
+            409,
+            "CASHIER_SHIFT_CLOSED",
+            manager_review_required=True,
+        )
+    terminal = Terminal.query.filter_by(
+        id=terminal_id,
+        organization_id=membership.organization_id,
+        branch_id=branch_id,
+        status="active",
+    ).first()
+    if not terminal:
+        raise SaleShiftContextError(
+            "Active terminal not found", 404, "ACTIVE_TERMINAL_NOT_FOUND"
+        )
+    return terminal.id, shift.id
+
+
+def _legacy_sale_shift_context(membership, branch_id, requested_terminal_id):
     query = CashierShift.query.filter_by(
         organization_id=membership.organization_id,
         branch_id=branch_id,
@@ -54,19 +110,26 @@ def _sale_shift_context(membership, branch_id, requested_terminal_id):
     if requested_terminal_id in (None, ""):
         shifts = query.order_by(CashierShift.id).limit(2).with_for_update().all()
         if len(shifts) > 1:
-            raise TenantScopeError(
-                "terminal_id is required when the cashier has multiple open shifts"
+            raise SaleShiftContextError(
+                "terminal_id is required when the cashier has multiple open shifts",
+                400,
+                "TERMINAL_ID_REQUIRED",
             )
         if not shifts:
-            raise TenantScopeError(
-                "An open cashier shift is required before completing a sale", 409
+            raise SaleShiftContextError(
+                "An open cashier shift is required before completing a sale",
+                409,
+                "OPEN_CASHIER_SHIFT_REQUIRED",
             )
         return shifts[0].terminal_id, shifts[0].id
 
     try:
         terminal_id = int(requested_terminal_id)
     except (TypeError, ValueError) as exc:
-        raise TenantScopeError("terminal_id must be an integer") from exc
+        raise SaleShiftContextError(
+            "terminal_id must be an integer", 400, "INVALID_TERMINAL_ID"
+        ) from exc
+
     terminal = Terminal.query.filter_by(
         id=terminal_id,
         organization_id=membership.organization_id,
@@ -74,13 +137,56 @@ def _sale_shift_context(membership, branch_id, requested_terminal_id):
         status="active",
     ).first()
     if not terminal:
-        raise TenantScopeError("Active terminal not found", 404)
+        raise SaleShiftContextError(
+            "Active terminal not found", 404, "ACTIVE_TERMINAL_NOT_FOUND"
+        )
     shift = query.filter_by(terminal_id=terminal.id).with_for_update().first()
     if not shift:
-        raise TenantScopeError(
-            "The acting membership has no open shift on this terminal", 409
+        raise SaleShiftContextError(
+            "The acting membership has no open shift on this terminal",
+            409,
+            "OPEN_CASHIER_SHIFT_REQUIRED",
         )
     return terminal.id, shift.id
+
+
+def _submission_error(message, status, code, **details):
+    return jsonify({"error": message, "code": code, **details}), status
+
+
+def _submission_response(invoice, *, idempotent):
+    payload = _invoice_to_dict(invoice)
+    payload["submission_status"] = (
+        "already_confirmed" if idempotent else "confirmed"
+    )
+    payload["idempotent_replay"] = idempotent
+    return jsonify(payload), 200 if idempotent else 201
+
+
+def _existing_submission_response(organization_id, submission):
+    if not submission["client_transaction_id"]:
+        return None
+    invoice = Invoice.query.filter_by(
+        organization_id=organization_id,
+        client_transaction_id=submission["client_transaction_id"],
+    ).first()
+    if not invoice:
+        return None
+    if invoice.request_fingerprint != submission["request_fingerprint"]:
+        return _submission_error(
+            "client_transaction_id was already used for a different sale payload",
+            409,
+            "IDENTITY_CONFLICT",
+        )
+    return _submission_response(invoice, idempotent=True)
+
+
+def _client_captured_iso(value):
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _invoice_to_dict(inv: Invoice) -> dict:
@@ -91,6 +197,8 @@ def _invoice_to_dict(inv: Invoice) -> dict:
         "branch_id": inv.branch_id,
         "terminal_id": inv.terminal_id,
         "cashier_shift_id": inv.cashier_shift_id,
+        "client_transaction_id": inv.client_transaction_id,
+        "client_captured_at": _client_captured_iso(inv.client_captured_at),
         "invoice_number": inv.invoice_number,
         "invoice_type": inv.invoice_type,
         "date_time": to_business_iso(inv.date_time),
@@ -144,19 +252,68 @@ def _invoice_to_dict(inv: Invoice) -> dict:
 def create_invoice():
     user_id = int(get_jwt_identity())
     user = User.query.filter_by(id=user_id).with_for_update().first()
-    data = request.get_json() or {}
+    data = request.get_json(silent=True)
     membership = current_membership()
     try:
-        branch_id = resolve_branch_id(data.get("branch_id"), required=True)
-        terminal_id, cashier_shift_id = _sale_shift_context(
-            membership, branch_id, data.get("terminal_id")
+        contract = resolve_checkout_contract(
+            data, current_app.config["CHECKOUT_CONTRACT_MODE"]
         )
+        if contract == "legacy":
+            current_app.logger.warning(
+                "checkout_contract_legacy_used organization_id=%s "
+                "membership_id=%s user_id=%s",
+                membership.organization_id,
+                membership.id,
+                user_id,
+            )
+            branch_id = resolve_branch_id(data.get("branch_id"), required=True)
+            cart = data.get("items", [])
+            if not cart:
+                return _submission_error("Cart is empty", 400, "EMPTY_CART")
+            submission = {
+                "client_transaction_id": None,
+                "client_captured_at": None,
+                "request_fingerprint": None,
+                "branch_id": branch_id,
+                "terminal_id": data.get("terminal_id"),
+                "cashier_shift_id": None,
+                "items": cart,
+            }
+        else:
+            submission = normalize_invoice_submission(data)
+            branch_id = resolve_branch_id(submission["branch_id"], required=True)
+    except InvoiceSubmissionError as exc:
+        return _submission_error(str(exc), 400, exc.code)
     except TenantScopeError as exc:
-        return jsonify({"error": str(exc)}), exc.status_code
+        return _submission_error(str(exc), exc.status_code, "BRANCH_SCOPE_ERROR")
 
-    cart = data.get("items", [])
-    if not cart:
-        return jsonify({"error": "Cart is empty"}), 400
+    existing_response = _existing_submission_response(
+        membership.organization_id, submission
+    )
+    if existing_response:
+        return existing_response
+
+    try:
+        if contract == "legacy":
+            terminal_id, cashier_shift_id = _legacy_sale_shift_context(
+                membership, branch_id, submission["terminal_id"]
+            )
+        else:
+            terminal_id, cashier_shift_id = _sale_shift_context(
+                membership,
+                branch_id,
+                submission["terminal_id"],
+                submission["cashier_shift_id"],
+            )
+    except SaleShiftContextError as exc:
+        return _submission_error(
+            str(exc),
+            exc.status_code,
+            exc.code,
+            manager_review_required=exc.manager_review_required,
+        )
+
+    cart = submission["items"]
     
     today = business_today(user.business_day_cutoff)
     existing_z = ZReading.query.filter_by(
@@ -277,6 +434,9 @@ def create_invoice():
         created_by_membership_id=membership.id,
         terminal_id=terminal_id,
         cashier_shift_id=cashier_shift_id,
+        client_transaction_id=submission["client_transaction_id"],
+        client_captured_at=submission["client_captured_at"],
+        request_fingerprint=submission["request_fingerprint"],
         invoice_number=invoice_number,
         invoice_type=data.get("invoice_type", "cash"),
         date_time=utc_now_naive(),
@@ -306,7 +466,16 @@ def create_invoice():
         status="active",
     )
     db.session.add(invoice)
-    db.session.flush()  # get invoice.id
+    try:
+        db.session.flush()  # get invoice.id
+    except IntegrityError:
+        db.session.rollback()
+        existing_response = _existing_submission_response(
+            membership.organization_id, submission
+        )
+        if existing_response:
+            return existing_response
+        raise
 
     # --- Step 5: create invoice items + deduct stock ---
     for li in line_items:
@@ -362,9 +531,18 @@ def create_invoice():
         after=_invoice_to_dict(invoice),
     )
 
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        existing_response = _existing_submission_response(
+            membership.organization_id, submission
+        )
+        if existing_response:
+            return existing_response
+        raise
 
-    return jsonify(_invoice_to_dict(invoice)), 201
+    return _submission_response(invoice, idempotent=False)
 
 
 @invoices_bp.route("/", methods=["GET"])
@@ -568,7 +746,12 @@ def void_invoice(invoice_id):
     user_id = int(get_jwt_identity())
     data = request.get_json() or {}
     try:
-        invoice = _invoice_query(data.get("branch_id")).filter_by(id=invoice_id).first()
+        invoice = (
+            _invoice_query(data.get("branch_id"))
+            .filter_by(id=invoice_id)
+            .with_for_update()
+            .first()
+        )
     except TenantScopeError as exc:
         return jsonify({"error": str(exc)}), exc.status_code
     if not invoice:
@@ -593,6 +776,14 @@ def void_invoice(invoice_id):
         return jsonify({"error": "A void reason is required"}), 400
     user = User.query.get(user_id)
     before = _invoice_to_dict(invoice)
+    shift = None
+    if invoice.cashier_shift_id is not None:
+        shift = CashierShift.query.filter_by(
+            id=invoice.cashier_shift_id,
+            organization_id=invoice.organization_id,
+            branch_id=invoice.branch_id,
+            terminal_id=invoice.terminal_id,
+        ).with_for_update().first()
 
     # Restore stock for each item
     for item in invoice.items:
@@ -627,15 +818,38 @@ def void_invoice(invoice_id):
                     after={"stock_quantity": float(branch_product.stock_quantity)},
                 )
 
+    voided_at = datetime.now(timezone.utc)
     invoice.status = "voided"
-    invoice.voided_at = utc_now_naive()
+    invoice.voided_at = voided_at.replace(tzinfo=None)
     invoice.voided_reason = reason
     invoice.voided_by = user.email
+
+    adjustment = append_post_close_void_adjustment(
+        invoice=invoice,
+        shift=shift,
+        membership=membership,
+        reason=reason,
+        occurred_at=voided_at,
+    )
+    if adjustment:
+        db.session.flush()
+        add_audit_event(
+            user_id=user_id,
+            entity_type="cashier_shift_adjustment",
+            entity_id=adjustment.id,
+            action="create",
+            branch_id=invoice.branch_id,
+            actor=user.email,
+            terminal_id=user.machine_identification_number,
+            after=adjustment_to_dict(adjustment),
+        )
 
     db.session.add(EJournalEntry(
         user_id=user_id,
         organization_id=invoice.organization_id,
         branch_id=invoice.branch_id,
+        terminal_id=invoice.terminal_id,
+        cashier_shift_id=invoice.cashier_shift_id,
         created_by_membership_id=membership.id,
         entry_date=business_today(user.business_day_cutoff),
         entry_type="void",
@@ -655,7 +869,17 @@ def void_invoice(invoice_id):
     )
 
     db.session.commit()
-    return jsonify({"message": "Invoice voided", "invoice": _invoice_to_dict(invoice)}), 200
+    return jsonify({
+        "message": "Invoice voided",
+        "invoice": _invoice_to_dict(invoice),
+        "shift_adjustment": (
+            adjustment_to_dict(adjustment) if adjustment else None
+        ),
+        "shift_reconciliation": (
+            shift_reconciliation(shift, include_adjustments=True)
+            if shift else None
+        ),
+    }), 200
 
 
 def _invoice_html(invoice: Invoice, reprint: bool) -> str:

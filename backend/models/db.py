@@ -9,6 +9,7 @@ from models.membership import Membership
 from models.terminal import Terminal
 from models.machine_registration import MachineRegistration
 from models.cashier_shift import CashierShift
+from models.cashier_shift_adjustment import CashierShiftAdjustment
 from models.product import Product
 from models.branch_product import BranchProduct
 from models.supplier import Supplier

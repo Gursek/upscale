@@ -3,6 +3,7 @@ import {
     enqueueInvoiceRequest,
     type QueuedRequest,
 } from "$lib/offline-queue";
+import { sessionContextFromToken } from "$lib/session-context";
 
 export class OfflineInvoiceQueuedError extends Error {
     queuedRequest: QueuedRequest;
@@ -33,6 +34,32 @@ function shouldSkipRefresh(path: string) {
         path.startsWith("/auth/register") ||
         path.startsWith("/auth/password-reset") ||
         path.startsWith("/auth/refresh");
+}
+
+function queuedInvoiceMetadata(body: BodyInit | null | undefined, token: string | null) {
+    if (typeof body !== "string") return {};
+    try {
+        const payload = JSON.parse(body);
+        const sessionContext = sessionContextFromToken(token);
+        const capturedAt = typeof payload.client_captured_at === "string"
+            ? payload.client_captured_at
+            : null;
+        const capturedTimestamp = capturedAt ? Date.parse(capturedAt) : NaN;
+        return {
+            timestamp: Number.isFinite(capturedTimestamp) ? capturedTimestamp : Date.now(),
+            clientTransactionId: typeof payload.client_transaction_id === "string"
+                ? payload.client_transaction_id
+                : null,
+            clientCapturedAt: capturedAt,
+            cashierShiftId: Number.isInteger(payload.cashier_shift_id)
+                ? payload.cashier_shift_id
+                : null,
+            organizationId: sessionContext?.organizationId ?? null,
+            membershipId: sessionContext?.membershipId ?? null,
+        };
+    } catch {
+        return {};
+    }
 }
 
 function clearTokensAndRedirect() {
@@ -98,12 +125,23 @@ export async function apiFetch(
         return response;
     } catch (error) {
         if (shouldQueueInvoiceRequest(path, options)) {
+            const metadata = queuedInvoiceMetadata(options.body, token);
+            if (!metadata.organizationId || !metadata.membershipId) {
+                throw new Error(
+                    "Sale could not be queued because its account context is unavailable. Keep the cart and sign in again before retrying."
+                );
+            }
             const queuedRequest = await enqueueInvoiceRequest({
                 url: path,
                 method: "POST",
                 body: typeof options.body === "string" ? options.body : null,
-                timestamp: Date.now(),
+                timestamp: metadata.timestamp ?? Date.now(),
                 retries: 0,
+                clientTransactionId: metadata.clientTransactionId ?? null,
+                clientCapturedAt: metadata.clientCapturedAt ?? null,
+                cashierShiftId: metadata.cashierShiftId ?? null,
+                organizationId: metadata.organizationId,
+                membershipId: metadata.membershipId,
             });
             throw new OfflineInvoiceQueuedError(queuedRequest);
         }

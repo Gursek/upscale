@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import datetime, timezone
+from uuid import uuid4
 
 from app import create_app
 from models.db import db
@@ -19,6 +20,26 @@ def _open_default_shift(client, headers):
         "branch_id": terminal["branch_id"],
         "opening_cash": "0.00",
     }), 201)
+
+
+def _checkout_payload(client, headers, payload):
+    terminal = _json(client.get("/api/terminals/", headers=headers), 200)[0]
+    shifts = _json(client.get(
+        f"/api/cashier-shifts/?branch_id={terminal['branch_id']}",
+        headers=headers,
+    ), 200)
+    shift = next(
+        item for item in shifts
+        if item["terminal_id"] == terminal["id"] and item["status"] == "open"
+    )
+    return {
+        "branch_id": terminal["branch_id"],
+        "terminal_id": terminal["id"],
+        "cashier_shift_id": shift["id"],
+        "client_transaction_id": str(uuid4()),
+        "client_captured_at": datetime.now(timezone.utc).isoformat(),
+        **payload,
+    }
 
 
 def _vat_discount_fixture(email):
@@ -102,13 +123,13 @@ def test_cash_sale_reprint_z_lock_and_audit_chain():
         "tax_classification": "standard",
     }), 201)
 
-    invoice = _json(client.post("/api/invoices/", headers=headers, json={
+    invoice = _json(client.post("/api/invoices/", headers=headers, json=_checkout_payload(client, headers, {
         "items": [{"product_id": product["id"], "quantity": 2}],
         "payment_mode": "cash",
         "cash_tendered": "100.00",
         "buyer_name": "Juan Dela Cruz",
         "buyer_tin": "111-222-333",
-    }), 201)
+    })), 201)
     assert invoice["invoice_number"] == "000001"
     assert invoice["display_invoice_number"] == "00-000001"
     assert invoice["change_amount"] == 50.0
@@ -149,23 +170,23 @@ def test_cash_sale_reprint_z_lock_and_audit_chain():
 
 def test_statutory_discount_requires_id_number():
     client, headers, product = _vat_discount_fixture("missing-id-discount@example.com")
-    response = client.post("/api/invoices/", headers=headers, json={
+    response = client.post("/api/invoices/", headers=headers, json=_checkout_payload(client, headers, {
         "items": [{"product_id": product["id"], "quantity": 1}],
         "cash_tendered": "100.00",
         "discount_type": "senior_citizen",
-    })
+    }))
     assert response.status_code == 400
     assert "id number" in response.get_json()["error"].lower()
 
 
 def test_senior_citizen_discount_computes_server_side_for_vatable_invoice():
     client, headers, product = _vat_discount_fixture("sc-discount@example.com")
-    invoice = _json(client.post("/api/invoices/", headers=headers, json={
+    invoice = _json(client.post("/api/invoices/", headers=headers, json=_checkout_payload(client, headers, {
         "items": [{"product_id": product["id"], "quantity": 1}],
         "cash_tendered": "100.00",
         "discount_type": "senior_citizen",
         "discount_id_no": "SC-12345",
-    }), 201)
+    })), 201)
     assert invoice["subtotal"] == 112.0
     assert invoice["vatable_sales"] == 100.0
     assert invoice["vat_amount"] == 12.0
@@ -176,12 +197,12 @@ def test_senior_citizen_discount_computes_server_side_for_vatable_invoice():
 
 def test_pwd_discount_matches_senior_citizen_discount():
     client, headers, product = _vat_discount_fixture("pwd-discount@example.com")
-    invoice = _json(client.post("/api/invoices/", headers=headers, json={
+    invoice = _json(client.post("/api/invoices/", headers=headers, json=_checkout_payload(client, headers, {
         "items": [{"product_id": product["id"], "quantity": 1}],
         "cash_tendered": "100.00",
         "discount_type": "pwd",
         "discount_id_no": "PWD-12345",
-    }), 201)
+    })), 201)
     assert invoice["discount_amount"] == 20.0
     assert invoice["vat_deduction"] == 12.0
     assert invoice["total_amount"] == 80.0
@@ -189,13 +210,13 @@ def test_pwd_discount_matches_senior_citizen_discount():
 
 def test_client_sent_discount_amount_is_ignored():
     client, headers, product = _vat_discount_fixture("ignored-discount@example.com")
-    invoice = _json(client.post("/api/invoices/", headers=headers, json={
+    invoice = _json(client.post("/api/invoices/", headers=headers, json=_checkout_payload(client, headers, {
         "items": [{"product_id": product["id"], "quantity": 1}],
         "cash_tendered": "100.00",
         "discount_type": "senior_citizen",
         "discount_id_no": "SC-99999",
         "discount_amount": "999.00",
-    }), 201)
+    })), 201)
     assert invoice["discount_amount"] == 20.0
     assert invoice["vat_deduction"] == 12.0
     assert invoice["total_amount"] == 80.0
@@ -227,10 +248,10 @@ def test_invoice_serialized_datetime_uses_manila_time():
         "price": "50.00",
         "stock_quantity": "2",
     }), 201)
-    created = _json(client.post("/api/invoices/", headers=headers, json={
+    created = _json(client.post("/api/invoices/", headers=headers, json=_checkout_payload(client, headers, {
         "items": [{"product_id": product["id"], "quantity": 1}],
         "cash_tendered": "100.00",
-    }), 201)
+    })), 201)
 
     with app.app_context():
         invoice = Invoice.query.get(created["id"])
@@ -324,10 +345,10 @@ def test_cashier_permissions_allow_sales_but_block_management_and_z_reading():
     })
     assert blocked_product.status_code == 403
 
-    invoice = _json(client.post("/api/invoices/", headers=headers, json={
+    invoice = _json(client.post("/api/invoices/", headers=headers, json=_checkout_payload(client, headers, {
         "items": [{"product_id": product["id"], "quantity": 1}],
         "cash_tendered": "100.00",
-    }), 201)
+    })), 201)
     assert invoice["total_amount"] == 50.0
 
     blocked_z = client.post("/api/readings/z", headers=headers, json={

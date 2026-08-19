@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import pytest
 
@@ -74,8 +75,12 @@ def _product(client, account, name, stock="10", price="25.00"):
 
 def _invoice(client, account, product):
     response = client.post("/api/invoices/", headers=account["headers"], json={
+        "branch_id": account["branch_id"],
         "items": [{"product_id": product["id"], "quantity": 1}],
         "terminal_id": account["terminal_id"],
+        "cashier_shift_id": account["shift_id"],
+        "client_transaction_id": str(uuid4()),
+        "client_captured_at": datetime.now(timezone.utc).isoformat(),
         "payment_mode": "cash",
         "cash_tendered": "100.00",
     })
@@ -133,6 +138,11 @@ def test_invoice_routes_do_not_read_mutate_or_sell_another_organizations_product
         "/api/invoices/",
         headers=account_a["headers"],
         json={
+            "branch_id": account_a["branch_id"],
+            "terminal_id": account_a["terminal_id"],
+            "cashier_shift_id": account_a["shift_id"],
+            "client_transaction_id": str(uuid4()),
+            "client_captured_at": datetime.now(timezone.utc).isoformat(),
             "items": [{"product_id": product_b["id"], "quantity": 1}],
             "cash_tendered": "100.00",
         },
@@ -307,6 +317,7 @@ def test_branch_membership_is_enforced_across_all_converted_resources(tenant_app
         branch_a_id = branch_a.id
         branch_b_id = branch_b.id
         terminal_b_id = terminal_b.id
+        shift_b_id = shift_b.id
 
     def create_product(name, branch_id):
         response = client.post("/api/products/", headers=account["headers"], json={
@@ -326,12 +337,18 @@ def test_branch_membership_is_enforced_across_all_converted_resources(tenant_app
     invoice_a = client.post("/api/invoices/", headers=account["headers"], json={
         "branch_id": branch_a_id,
         "terminal_id": account["terminal_id"],
+        "cashier_shift_id": account["shift_id"],
+        "client_transaction_id": str(uuid4()),
+        "client_captured_at": datetime.now(timezone.utc).isoformat(),
         "items": [{"product_id": product_a["id"], "quantity": 1}],
         "cash_tendered": "50.00",
     })
     invoice_b = client.post("/api/invoices/", headers=account["headers"], json={
         "branch_id": branch_b_id,
         "terminal_id": terminal_b_id,
+        "cashier_shift_id": shift_b_id,
+        "client_transaction_id": str(uuid4()),
+        "client_captured_at": datetime.now(timezone.utc).isoformat(),
         "items": [{"product_id": product_b["id"], "quantity": 1}],
         "cash_tendered": "50.00",
     })

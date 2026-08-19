@@ -1,3 +1,11 @@
+import { belongsToSessionContext, sessionContextFromToken } from "$lib/session-context";
+import { classifySyncResponse } from "$lib/offline-sync-policy";
+
+export type QueueStatus =
+	| "pending_sync"
+	| "transient_retry"
+	| "needs_manager_review";
+
 export type QueuedRequest = {
 	id?: number;
 	url: string;
@@ -5,15 +13,39 @@ export type QueuedRequest = {
 	body: string | null;
 	timestamp: number;
 	retries: number;
-	status?: "pending_sync" | "sync_failed";
+	status?: QueueStatus | "sync_failed";
 	lastError?: string | null;
+	lastErrorCode?: string | null;
+	lastAttemptAt?: number | null;
+	clientTransactionId?: string | null;
+	clientCapturedAt?: string | null;
+	cashierShiftId?: number | null;
+	organizationId?: number | null;
+	membershipId?: number | null;
+};
+
+export type QueueSyncOutcome = {
+	type:
+		| "confirmed"
+		| "idempotent_recovered"
+		| "needs_manager_review"
+		| "transient_retry";
+	queuedRequestId: number;
+	clientTransactionId: string | null;
+	message: string;
+	errorCode?: string | null;
+	invoice?: Record<string, any> | null;
+	organizationId: number;
+	membershipId: number;
 };
 
 const DB_NAME = "upscale-offline";
 const DB_VERSION = 1;
 const STORE_NAME = "requests";
+const OUTCOME_STORAGE_KEY = "upscale-offline-sync-outcomes";
 const listeners = new Set<(count: number) => void>();
 const requestListeners = new Set<(requests: QueuedRequest[]) => void>();
+const outcomeListeners = new Set<(outcome: QueueSyncOutcome) => void>();
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 let draining = false;
@@ -64,12 +96,29 @@ async function withStore<T>(
 }
 
 function normalizeQueuedRequest(request: QueuedRequest): QueuedRequest {
+	const legacyStatus = request.status === "sync_failed"
+		? "transient_retry"
+		: request.status;
 	return {
 		...request,
 		retries: request.retries ?? 0,
-		status: request.status ?? ((request.retries ?? 0) > 0 ? "sync_failed" : "pending_sync"),
+		status: legacyStatus ?? ((request.retries ?? 0) > 0 ? "transient_retry" : "pending_sync"),
 		lastError: request.lastError ?? null,
+		lastErrorCode: request.lastErrorCode ?? null,
+		lastAttemptAt: request.lastAttemptAt ?? null,
+		clientTransactionId: request.clientTransactionId ?? null,
+		clientCapturedAt: request.clientCapturedAt ?? null,
+		cashierShiftId: request.cashierShiftId ?? null,
+		organizationId: request.organizationId ?? null,
+		membershipId: request.membershipId ?? null,
 	};
+}
+
+async function getAllQueuedRequests(): Promise<QueuedRequest[]> {
+	const requests = await withStore<QueuedRequest[]>("readonly", (store) => store.getAll());
+	return (requests ?? [])
+		.map(normalizeQueuedRequest)
+		.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
 }
 
 async function notifyQueueState() {
@@ -83,6 +132,8 @@ export async function enqueueInvoiceRequest(request: QueuedRequest): Promise<Que
 		...request,
 		status: "pending_sync",
 		lastError: null,
+		lastErrorCode: null,
+		lastAttemptAt: null,
 	});
 	const id = await withStore<IDBValidKey>("readwrite", (store) => store.add(queued));
 	const saved = { ...queued, id: Number(id) };
@@ -91,15 +142,23 @@ export async function enqueueInvoiceRequest(request: QueuedRequest): Promise<Que
 }
 
 export async function getQueuedRequests(): Promise<QueuedRequest[]> {
-	const requests = await withStore<QueuedRequest[]>("readonly", (store) => store.getAll());
-	return (requests ?? [])
-		.map(normalizeQueuedRequest)
-		.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+	const requests = await getAllQueuedRequests();
+	const context = sessionContextFromToken(
+		typeof localStorage !== "undefined" ? localStorage.getItem("access_token") : null
+	);
+	if (!context) {
+		return requests.filter(
+			(request) => !request.organizationId || !request.membershipId
+		);
+	}
+	return requests.filter(
+		(request) => belongsToSessionContext(request, context) ||
+			!request.organizationId || !request.membershipId
+	);
 }
 
 export async function getQueuedRequestCount(): Promise<number> {
-	const count = await withStore<number>("readonly", (store) => store.count());
-	return count ?? 0;
+	return (await getQueuedRequests()).length;
 }
 
 async function updateQueuedRequest(request: QueuedRequest) {
@@ -124,22 +183,92 @@ export function subscribeQueuedRequests(listener: (requests: QueuedRequest[]) =>
 	return () => requestListeners.delete(listener);
 }
 
-async function responseErrorMessage(response: Response) {
+export function subscribeQueueSyncOutcomes(
+	listener: (outcome: QueueSyncOutcome) => void
+) {
+	outcomeListeners.add(listener);
+	if (typeof localStorage !== "undefined") {
+		try {
+			const stored = JSON.parse(localStorage.getItem(OUTCOME_STORAGE_KEY) || "[]");
+			if (Array.isArray(stored)) {
+				const context = sessionContextFromToken(localStorage.getItem("access_token"));
+				const matching = context
+					? stored.filter((outcome) =>
+						outcome.organizationId === context.organizationId &&
+						outcome.membershipId === context.membershipId
+					)
+					: [];
+				const remaining = stored.filter((outcome) => !matching.includes(outcome));
+				localStorage.setItem(OUTCOME_STORAGE_KEY, JSON.stringify(remaining));
+				queueMicrotask(() => {
+					if (!outcomeListeners.has(listener)) return;
+					for (const outcome of matching) listener(outcome);
+				});
+			}
+		} catch {
+			localStorage.removeItem(OUTCOME_STORAGE_KEY);
+		}
+	}
+	return () => outcomeListeners.delete(listener);
+}
+
+function notifySyncOutcome(outcome: QueueSyncOutcome) {
+	if (
+		outcomeListeners.size === 0 &&
+		(outcome.type === "confirmed" || outcome.type === "idempotent_recovered") &&
+		typeof localStorage !== "undefined"
+	) {
+		try {
+			const stored = JSON.parse(localStorage.getItem(OUTCOME_STORAGE_KEY) || "[]");
+			const outcomes = Array.isArray(stored) ? stored : [];
+			localStorage.setItem(
+				OUTCOME_STORAGE_KEY,
+				JSON.stringify([...outcomes, outcome].slice(-20))
+			);
+		} catch {
+			// Persistent queue state remains authoritative if outcome storage is full.
+		}
+	}
+	for (const listener of outcomeListeners) listener(outcome);
+}
+
+async function responsePayload(response: Response): Promise<Record<string, any>> {
 	try {
-		const data = await response.clone().json();
-		return data.error || data.message || `Sync failed (${response.status})`;
+		return await response.clone().json();
 	} catch {
-		return `Sync failed (${response.status})`;
+		return {};
 	}
 }
 
+function responseError(response: Response, data: Record<string, any>) {
+	return {
+		message: data.error || data.message || `Sync failed (${response.status})`,
+		code: data.code || `HTTP_${response.status}`,
+	};
+}
+
 export async function drainOfflineQueue(apiBase: string, token: string | null) {
-	if (!isBrowser() || draining || !navigator.onLine) return;
+	const context = sessionContextFromToken(token);
+	if (!isBrowser() || draining || !navigator.onLine || !context) return;
 	draining = true;
 	try {
-		const requests = await getQueuedRequests();
+		const requests = await getAllQueuedRequests();
 		for (const queued of requests) {
 			if (!queued.id) continue;
+			if (!queued.organizationId || !queued.membershipId) {
+				if (queued.lastErrorCode !== "LEGACY_QUEUE_CONTEXT_UNBOUND") {
+					await updateQueuedRequest({
+						...queued,
+						status: "needs_manager_review",
+						lastError: "This legacy queued sale is not bound to an organization and membership, so it cannot be synchronized safely.",
+						lastErrorCode: "LEGACY_QUEUE_CONTEXT_UNBOUND",
+						lastAttemptAt: Date.now(),
+					});
+				}
+				continue;
+			}
+			if (!belongsToSessionContext(queued, context)) continue;
+			if (queued.status === "needs_manager_review") continue;
 			try {
 				const response = await fetch(`${apiBase}${queued.url}`, {
 					method: queued.method,
@@ -149,25 +278,87 @@ export async function drainOfflineQueue(apiBase: string, token: string | null) {
 					},
 					body: queued.body,
 				});
+				const data = await responsePayload(response);
+				const responseClass = classifySyncResponse(response.status, data);
 
 				if (response.ok) {
+					if (responseClass === "transient_retry") {
+						const message = "The server response did not contain a confirmed invoice. Sync will retry.";
+						await updateQueuedRequest({
+							...queued,
+							retries: queued.retries + 1,
+							status: "transient_retry",
+							lastError: message,
+							lastErrorCode: "INVALID_CONFIRMATION_RESPONSE",
+							lastAttemptAt: Date.now(),
+						});
+						notifySyncOutcome({
+							type: "transient_retry",
+							queuedRequestId: queued.id,
+							clientTransactionId: queued.clientTransactionId ?? null,
+							organizationId: context.organizationId,
+							membershipId: context.membershipId,
+							message,
+							errorCode: "INVALID_CONFIRMATION_RESPONSE",
+						});
+						break;
+					}
+					const idempotent = responseClass === "idempotent_recovered";
 					await removeQueuedRequest(queued.id);
+					notifySyncOutcome({
+						type: idempotent ? "idempotent_recovered" : "confirmed",
+						queuedRequestId: queued.id,
+						clientTransactionId: queued.clientTransactionId ?? null,
+						organizationId: context.organizationId,
+						membershipId: context.membershipId,
+						message: idempotent
+							? `Previously confirmed sale recovered as invoice ${data.display_invoice_number ?? data.invoice_number}; no duplicate was created.`
+							: `Sale confirmed as invoice ${data.display_invoice_number ?? data.invoice_number}.`,
+						invoice: data,
+					});
 					continue;
 				}
 
+				const failure = responseError(response, data);
+				const transient = responseClass === "transient_retry";
 				await updateQueuedRequest({
 					...queued,
 					retries: queued.retries + 1,
-					status: "sync_failed",
-					lastError: await responseErrorMessage(response),
+					status: transient ? "transient_retry" : "needs_manager_review",
+					lastError: failure.message,
+					lastErrorCode: failure.code,
+					lastAttemptAt: Date.now(),
 				});
-				break;
+				notifySyncOutcome({
+					type: transient ? "transient_retry" : "needs_manager_review",
+					queuedRequestId: queued.id,
+					clientTransactionId: queued.clientTransactionId ?? null,
+					organizationId: context.organizationId,
+					membershipId: context.membershipId,
+					message: transient
+						? `${failure.message} The sale remains unconfirmed and will retry.`
+						: `${failure.message} The sale remains unconfirmed and requires manager review.`,
+					errorCode: failure.code,
+				});
+				if (transient) break;
 			} catch (error) {
+				const message = error instanceof Error ? error.message : "Network request failed";
 				await updateQueuedRequest({
 					...queued,
 					retries: queued.retries + 1,
-					status: "sync_failed",
-					lastError: error instanceof Error ? error.message : "Network request failed",
+					status: "transient_retry",
+					lastError: message,
+					lastErrorCode: "NETWORK_ERROR",
+					lastAttemptAt: Date.now(),
+				});
+				notifySyncOutcome({
+					type: "transient_retry",
+					queuedRequestId: queued.id,
+					clientTransactionId: queued.clientTransactionId ?? null,
+					organizationId: context.organizationId,
+					membershipId: context.membershipId,
+					message: `${message} The sale remains unconfirmed and will retry.`,
+					errorCode: "NETWORK_ERROR",
 				});
 				break;
 			}

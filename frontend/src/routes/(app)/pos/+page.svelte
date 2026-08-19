@@ -10,7 +10,12 @@
     import { Separator } from "$lib/components/ui/separator";
     import { Input } from "$lib/components/ui/input";
     import { Label } from "$lib/components/ui/label";
-    import { subscribeQueuedRequests, type QueuedRequest } from "$lib/offline-queue";
+    import {
+        subscribeQueuedRequests,
+        subscribeQueueSyncOutcomes,
+        type QueuedRequest,
+    } from "$lib/offline-queue";
+    import { createCheckoutIdentity } from "$lib/checkout-identity";
     import { resolveProductImageUrls } from "$lib/product-images";
     import * as Select from "$lib/components/ui/select";
     import * as Sheet from "$lib/components/ui/sheet";
@@ -52,6 +57,7 @@
     let scaleLoading = $state(false);
     let error = $state("");
     let successMessage = $state("");
+    let recoveryMessage = $state("");
     let cartOpen = $state(false);
     let checkoutDialogOpen = $state(false);
     let receiptDialogOpen = $state(false);
@@ -170,12 +176,29 @@
         return [...new Set(candidates)].slice(0, 4);
     });
     let queuedSaleCount = $derived(queuedSales.length);
-    let failedQueuedSaleCount = $derived(
-        queuedSales.filter((queued) => queued.status === "sync_failed").length
+    let managerReviewSaleCount = $derived(
+        queuedSales.filter((queued) => queued.status === "needs_manager_review").length
+    );
+    let transientRetrySaleCount = $derived(
+        queuedSales.filter((queued) => queued.status === "transient_retry").length
+    );
+    let firstManagerReviewSale = $derived(
+        queuedSales.find((queued) => queued.status === "needs_manager_review") ?? null
+    );
+    let firstTransientRetrySale = $derived(
+        queuedSales.find((queued) => queued.status === "transient_retry") ?? null
+    );
+    let pendingNoticeRequest = $derived(
+        pendingSaleNotice?.id
+            ? queuedSales.find((queued) => queued.id === pendingSaleNotice?.id) ?? null
+            : null
     );
     let queueStatusLabel = $derived.by(() => {
-        if (failedQueuedSaleCount > 0) {
-            return `${failedQueuedSaleCount} sale${failedQueuedSaleCount === 1 ? "" : "s"} need sync attention`;
+        if (managerReviewSaleCount > 0) {
+            return `${managerReviewSaleCount} sale${managerReviewSaleCount === 1 ? "" : "s"} need manager review`;
+        }
+        if (transientRetrySaleCount > 0) {
+            return `${transientRetrySaleCount} sale${transientRetrySaleCount === 1 ? "" : "s"} waiting to retry`;
         }
         return `${queuedSaleCount} sale${queuedSaleCount === 1 ? "" : "s"} pending sync`;
     });
@@ -203,15 +226,31 @@
             queuedSales = requests;
             if (previousNotice?.id && !requests.some((request) => request.id === previousNotice.id)) {
                 pendingSaleNotice = null;
-                successMessage = "Sale synced. Open Invoices to view its confirmed invoice number.";
-                setTimeout(() => successMessage = "", 5000);
             }
         });
+        const unsubscribeOutcomes = subscribeQueueSyncOutcomes((outcome) => {
+            if (outcome.invoice) {
+                lastCompletedInvoice = outcome.invoice;
+                void loadProducts(false);
+                void loadShiftContext(false);
+            }
+            if (outcome.type === "confirmed") {
+                successMessage = outcome.message;
+                setTimeout(() => successMessage = "", 6000);
+            } else if (outcome.type === "idempotent_recovered") {
+                recoveryMessage = outcome.message;
+                setTimeout(() => recoveryMessage = "", 8000);
+            }
+        });
+        const reconnect = () => void loadPosContext(false);
         window.addEventListener("focus", refresh);
+        window.addEventListener("online", reconnect);
         void loadPosContext();
         return () => {
             unsubscribeQueue();
+            unsubscribeOutcomes();
             window.removeEventListener("focus", refresh);
+            window.removeEventListener("online", reconnect);
         };
     });
 
@@ -443,7 +482,9 @@
 
     async function checkout() {
         if (cartItems.length === 0) return;
-        if (!selectedTerminal || !selectedShift) {
+        const checkoutTerminal = selectedTerminal;
+        const checkoutShift = selectedShift;
+        if (!checkoutTerminal || !checkoutShift) {
             checkoutDialogOpen = false;
             error = "This terminal no longer has an open shift. Reopen a shift before charging.";
             await loadShiftContext(false);
@@ -459,11 +500,14 @@
         const queuedSaleTotal = payableTotal;
         const queuedSaleLineCount = cartItems.length;
         try {
+            const identity = createCheckoutIdentity();
             const invoice = await apiJson<any>("/invoices/", {
                 method: "POST",
                 body: JSON.stringify({
-                    branch_id: selectedTerminal.branch_id,
-                    terminal_id: selectedTerminal.id,
+                    branch_id: checkoutTerminal.branch_id,
+                    terminal_id: checkoutTerminal.id,
+                    cashier_shift_id: checkoutShift.id,
+                    ...identity,
                     items: cartItems.map((i) => ({
                         product_id: i.product_id,
                         quantity: i.quantity,
@@ -488,8 +532,13 @@
             resetOptionalCheckoutFields();
             await loadReceiptPreview(invoice.id);
             await loadProducts(false);
-            successMessage = `Invoice #${invoice.invoice_number} — ₱${Number(invoice.total_amount).toFixed(2)}`;
-            setTimeout(() => successMessage = "", 5000);
+            if (invoice.idempotent_replay || invoice.submission_status === "already_confirmed") {
+                recoveryMessage = `Previously confirmed sale recovered as invoice ${invoice.display_invoice_number ?? invoice.invoice_number}; no duplicate was created.`;
+                setTimeout(() => recoveryMessage = "", 8000);
+            } else {
+                successMessage = `Invoice #${invoice.invoice_number} — ₱${Number(invoice.total_amount).toFixed(2)}`;
+                setTimeout(() => successMessage = "", 5000);
+            }
         } catch (e: any) {
             if (e instanceof OfflineInvoiceQueuedError) {
                 pendingSaleNotice = {
@@ -642,7 +691,7 @@
         <nav class="flex min-w-0 items-center overflow-x-auto scrollbar-none" aria-label="Main navigation">
             {#if queuedSaleCount > 0}
                 <div
-                    class="mr-2 flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs text-amber-700"
+                    class="mr-2 flex items-center gap-1 rounded-full border px-2 py-1 text-xs {managerReviewSaleCount > 0 ? 'border-red-500/30 bg-red-500/10 text-red-700' : 'border-amber-500/30 bg-amber-500/10 text-amber-700'}"
                     role="status"
                     aria-label={queueStatusLabel}
                 >
@@ -689,7 +738,26 @@
             {successMessage}
         </div>
     {/if}
-    {#if pendingSaleNotice}
+    {#if recoveryMessage}
+        <div class="bg-blue-600/10 text-blue-800 text-xs px-4 py-1.5 text-center shrink-0" role="status">
+            {recoveryMessage}
+        </div>
+    {/if}
+    {#if managerReviewSaleCount > 0}
+        <div class="bg-red-600/10 text-red-800 text-xs px-4 py-2 text-center shrink-0" role="alert">
+            <span class="font-semibold">Manager review required.</span>
+            {managerReviewSaleCount} queued sale{managerReviewSaleCount === 1 ? " remains" : "s remain"} unconfirmed.
+            {firstManagerReviewSale?.lastError ?? "Automatic synchronization was rejected."}
+            No invoice should be issued or assumed for {managerReviewSaleCount === 1 ? "this sale" : "these sales"}.
+        </div>
+    {:else if transientRetrySaleCount > 0}
+        <div class="bg-amber-500/10 text-amber-800 text-xs px-4 py-2 text-center shrink-0" role="status">
+            <span class="font-semibold">Sync retry pending.</span>
+            {firstTransientRetrySale?.lastError ?? "The server is temporarily unavailable."}
+            The sale remains unconfirmed and will retry; it has no invoice number yet.
+        </div>
+    {/if}
+    {#if pendingSaleNotice && pendingNoticeRequest?.status === "pending_sync"}
         <div class="bg-amber-500/10 text-amber-800 text-xs px-4 py-2 text-center shrink-0" role="status">
             <span class="font-semibold">Sale pending sync.</span>
             ₱{pendingSaleNotice.total.toFixed(2)} across {pendingSaleNotice.lineCount}

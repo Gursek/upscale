@@ -1,5 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from io import BytesIO
+from uuid import uuid4
 
 from openpyxl import load_workbook
 
@@ -61,7 +62,21 @@ def _product(client, headers, name="Item", price="100.00", stock="10", tax_class
 
 
 def _invoice(client, headers, product, quantity=1, **extra):
+    terminal = _json(client.get("/api/terminals/", headers=headers), 200)[0]
+    shifts = _json(client.get(
+        f"/api/cashier-shifts/?branch_id={terminal['branch_id']}",
+        headers=headers,
+    ), 200)
+    shift = next(
+        item for item in shifts
+        if item["terminal_id"] == terminal["id"] and item["status"] == "open"
+    )
     payload = {
+        "branch_id": terminal["branch_id"],
+        "terminal_id": terminal["id"],
+        "cashier_shift_id": shift["id"],
+        "client_transaction_id": str(uuid4()),
+        "client_captured_at": datetime.now(timezone.utc).isoformat(),
         "items": [{"product_id": product["id"], "quantity": quantity}],
         "cash_tendered": extra.pop("cash_tendered", "1000.00"),
     }
@@ -126,7 +141,17 @@ def test_z_reading_blocks_new_invoices_for_closed_current_business_date():
     _invoice(client, headers, product, quantity=1)
 
     _json(client.post("/api/readings/z", headers=headers, json={"password": "Strong1!"}), 201)
+    terminal = _json(client.get("/api/terminals/", headers=headers), 200)[0]
+    shift = next(item for item in _json(client.get(
+        f"/api/cashier-shifts/?branch_id={terminal['branch_id']}",
+        headers=headers,
+    ), 200) if item["status"] == "open")
     blocked = client.post("/api/invoices/", headers=headers, json={
+        "branch_id": terminal["branch_id"],
+        "terminal_id": terminal["id"],
+        "cashier_shift_id": shift["id"],
+        "client_transaction_id": str(uuid4()),
+        "client_captured_at": datetime.now(timezone.utc).isoformat(),
         "items": [{"product_id": product["id"], "quantity": 1}],
         "cash_tendered": "100.00",
     })

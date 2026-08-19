@@ -54,3 +54,68 @@ direct/session URLs, missing allowlists, mismatches, and the port guard.
   4. Migration tests cover existing rows and fail on cross-branch ambiguity
      instead of silently discarding or merging readings.
 - **Release rule:** No branch-creation feature may ship while this item is open.
+
+## OFFLINE-001 — Bind queued sales to their original cashier shift
+
+- **Status:** Implemented locally — release blocker pending integrated rollout
+- **Reason:** A queued sale currently carries only its terminal and branch. If
+  its original shift closes and another shift opens on the same terminal, the
+  replay can be assigned to the replacement shift and presented as a clean
+  synchronization.
+- **Required change:** Require the exact original `cashier_shift_id`, preserve a
+  client transaction UUID and capture timestamp, reject an unaccepted replay
+  against a closed shift, and make retries idempotent.
+- **Local implementation:** New checkout payloads and IndexedDB records retain
+  the exact shift, UUID, capture time, organization, and membership. Queue
+  replay distinguishes confirmation, idempotent recovery, manager review, and
+  transient retry. Cross-membership queue draining is blocked, and legacy
+  unbound records are never automatically reassigned.
+- **Release rule:** Offline checkout must not be used for live sales until the
+  two-session regression test passes after deployment.
+
+## SHIFT-001 — Preserve close snapshots and record post-close adjustments
+
+- **Status:** Implemented locally — release blocker pending integrated rollout
+- **Reason:** `expected_cash` and `cash_variance` are stored at shift closure,
+  but a later void changes active sales without reconciling those stored
+  figures. Production shift 12 demonstrated the resulting drift.
+- **Required change:** Keep close figures immutable and create append-only,
+  tenant-bound reconciliation records for post-close financial mutations.
+  Reports must distinguish at-close figures from reconciled figures.
+- **Local implementation:** Post-close voids append a single source-keyed cash
+  adjustment in the same database transaction. Shift API responses expose the
+  immutable at-close figures, adjustment total, and reconciled figures without
+  rewriting the close snapshot.
+
+## RELEASE-001 — Coordinate the strict checkout-contract deployment
+
+- **Status:** Implemented locally — release blocker pending coordinated rollout
+- **Reason:** Render and Vercel deploy independently. The strict backend now
+  requires `cashier_shift_id`, `client_transaction_id`, and
+  `client_captured_at`; the currently deployed frontend does not send them. A
+  backend-first deployment would reject every checkout with HTTP 400.
+- **Local implementation:** A temporary, explicitly configured checkout-contract
+  mode (`compat` / `strict`) before rollout. In `compat`, requests containing
+  all three identity fields use the strict exact-shift path; requests containing
+  none use the audited legacy path; partially populated requests fail. Deploy
+  the migrated backend in `compat`, deploy and verify the frontend, confirm
+  legacy-contract use has stopped, then switch the backend to `strict` and
+  remove the compatibility path in a follow-up change. Each legacy-path request
+  emits a warning containing the exact query token
+  `checkout_contract_legacy_used` plus organization, membership, and user IDs;
+  no sale, customer, or credential data is logged.
+- **Release rule:** The backend contract, frontend queue payload, migration,
+  and differentiated sync UI must ship as one coordinated release. Do not
+  rely on Render/Vercel completion order from the same Git push, and do not
+  leave compatibility mode enabled after the coordinated cutover.
+
+## UX-001 — Actively notify managers about permanent queue failures
+
+- **Status:** Open — follow-up
+- **Reason:** The current implementation can persist a local "needs sync
+  attention" state, but there is no server-side manager inbox, push
+  notification, email, or other active escalation channel.
+- **Required change:** Add an organization/branch-scoped manager alert once a
+  durable server-side notification channel exists. Until then, the UI must say
+  that manager review is required without implying a manager has been
+  notified.

@@ -52,8 +52,20 @@ def create_app(test_config=None):
     app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY")
     app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(hours=8)
     app.config["JWT_REFRESH_TOKEN_EXPIRES"] = timedelta(days=30)
+    app.config["CHECKOUT_CONTRACT_MODE"] = os.getenv(
+        "CHECKOUT_CONTRACT_MODE", "compat"
+    ).strip().lower()
     if test_config:
         app.config.update(test_config)
+
+    checkout_contract_mode = str(
+        app.config.get("CHECKOUT_CONTRACT_MODE", "compat")
+    ).strip().lower()
+    if checkout_contract_mode not in {"compat", "strict"}:
+        raise RuntimeError(
+            "CHECKOUT_CONTRACT_MODE must be either 'compat' or 'strict'"
+        )
+    app.config["CHECKOUT_CONTRACT_MODE"] = checkout_contract_mode
 
     if not app.config["SECRET_KEY"] and os.getenv("FLASK_ENV") == "production":
         raise RuntimeError("SECRET_KEY is required in production")
@@ -61,6 +73,8 @@ def create_app(test_config=None):
         raise RuntimeError("JWT_SECRET_KEY is required in production")
     app.config["SECRET_KEY"] = app.config["SECRET_KEY"] or "dev-secret-change-me"
     app.config["JWT_SECRET_KEY"] = app.config["JWT_SECRET_KEY"] or "dev-jwt-secret-change-me"
+
+    app.logger.info("checkout_contract_mode=%s", checkout_contract_mode)
 
     db.init_app(app)
     migrate.init_app(app, db)

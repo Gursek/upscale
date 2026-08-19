@@ -21,6 +21,8 @@ services:
         value: false
       - key: RUN_MIGRATIONS
         value: false
+      - key: CHECKOUT_CONTRACT_MODE
+        value: compat
       - key: MIGRATION_ALLOWED_PROJECT_REF
         sync: false
       - key: SUPABASE_URL

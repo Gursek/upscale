@@ -16,6 +16,12 @@ class Invoice(db.Model):
     cashier_shift_id = db.Column(db.Integer, nullable=True)
     created_by_membership_id = db.Column(db.Integer, nullable=True)
 
+    # Client-supplied submission identity. Historical invoices intentionally
+    # remain null; new checkout requests populate all three fields.
+    client_transaction_id = db.Column(db.String(36), nullable=True)
+    client_captured_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    request_fingerprint = db.Column(db.String(64), nullable=True)
+
     invoice_number = db.Column(db.String(6), nullable=False)
     invoice_type = db.Column(db.String(10), default="cash")  # 'cash' or 'charge'
     date_time = db.Column(db.DateTime, default=datetime.utcnow)
@@ -65,6 +71,15 @@ class Invoice(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint("user_id", "invoice_number", name="uq_invoice_user_number"),
+        db.UniqueConstraint("id", "organization_id", name="uq_invoice_id_org"),
+        db.Index(
+            "uq_invoice_org_client_transaction",
+            "organization_id",
+            "client_transaction_id",
+            unique=True,
+            postgresql_where=db.text("client_transaction_id IS NOT NULL"),
+            sqlite_where=db.text("client_transaction_id IS NOT NULL"),
+        ),
         db.ForeignKeyConstraint(
             ["branch_id", "organization_id"],
             ["branches.id", "branches.organization_id"],

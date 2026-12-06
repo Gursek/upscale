@@ -11,10 +11,10 @@ from models.db import db
 from models.invoice import Invoice
 from models.membership import Membership
 from models.terminal import Terminal
-from services.auth_context import current_membership, membership_is_active
+from services.auth_context import current_membership, membership_is_active, acting_user, business_account_id
 from services.business_time import business_today
 from services.compliance import add_audit_event
-from services.rbac import roles_required
+from services.rbac import permission_required, roles_required
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 from services.shift_reconciliation import shift_reconciliation
 
@@ -95,7 +95,7 @@ def _eligible_cashier(membership_id, organization_id, branch_id):
 
 @cashier_shifts_bp.route("/", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("pos", "shifts", "reports")
 def list_shifts():
     membership = current_membership()
     try:
@@ -118,7 +118,7 @@ def list_shifts():
 
 @cashier_shifts_bp.route("/<int:shift_id>", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("pos", "shifts", "reports")
 def get_shift(shift_id):
     membership = current_membership()
     try:
@@ -136,9 +136,9 @@ def get_shift(shift_id):
 
 @cashier_shifts_bp.route("/open", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("pos")
 def open_shift():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     actor = current_membership()
     data = request.get_json(silent=True) or {}
     try:
@@ -212,9 +212,9 @@ def open_shift():
 
 @cashier_shifts_bp.route("/<int:shift_id>/close", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("shifts")
 def close_shift(shift_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     actor = current_membership()
     data = request.get_json(silent=True) or {}
     try:

@@ -6,8 +6,9 @@ from models.cashier_shift import CashierShift
 from models.db import db
 from models.machine_registration import MachineRegistration
 from models.terminal import Terminal
+from services.auth_context import acting_user, business_account_id
 from services.compliance import add_audit_event
-from services.rbac import roles_required
+from services.rbac import permission_required, roles_required
 from services.tenant_scope import TenantScopeError, resolve_branch_id, tenant_membership
 
 
@@ -51,7 +52,7 @@ def _integrity_error_response():
 
 @terminals_bp.route("/", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@roles_required("owner", "manager", "cashier", "stock_counter", "auditor")
 def list_terminals():
     try:
         query = _terminal_query(request.args.get("branch_id"))
@@ -68,7 +69,7 @@ def list_terminals():
 
 @terminals_bp.route("/<int:terminal_id>", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@roles_required("owner", "manager", "cashier", "stock_counter", "auditor")
 def get_terminal(terminal_id):
     try:
         terminal = _terminal_query(request.args.get("branch_id")).filter_by(
@@ -83,9 +84,9 @@ def get_terminal(terminal_id):
 
 @terminals_bp.route("/", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("terminals.manage")
 def create_terminal():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json(silent=True) or {}
     membership = tenant_membership()
     try:
@@ -132,9 +133,9 @@ def create_terminal():
 
 @terminals_bp.route("/<int:terminal_id>", methods=["PUT"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("terminals.manage")
 def update_terminal(terminal_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json(silent=True) or {}
     try:
         terminal = _terminal_query(data.get("branch_id")).filter_by(
@@ -187,9 +188,9 @@ def update_terminal(terminal_id):
 
 @terminals_bp.route("/<int:terminal_id>", methods=["DELETE"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("terminals.manage")
 def delete_terminal(terminal_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json(silent=True) or {}
     try:
         terminal = _terminal_query(data.get("branch_id")).filter_by(

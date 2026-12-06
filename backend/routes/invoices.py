@@ -31,8 +31,8 @@ from services.business_time import (
 )
 from services.compliance import add_audit_event, canonical_json, seller_snapshot
 from services.discounts import compute_statutory_discount
-from services.rbac import roles_required
-from services.auth_context import current_membership
+from services.rbac import permission_required, roles_required
+from services.auth_context import current_membership, acting_user, business_account_id
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 from services.invoice_submission import (
     InvoiceSubmissionError,
@@ -253,9 +253,9 @@ def _invoice_to_dict(inv: Invoice) -> dict:
 
 @invoices_bp.route("/", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("pos")
 def create_invoice():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     user = User.query.filter_by(id=user_id).with_for_update().first()
     data = request.get_json(silent=True)
     membership = current_membership()
@@ -445,7 +445,7 @@ def create_invoice():
         invoice_number=invoice_number,
         invoice_type=data.get("invoice_type", "cash"),
         date_time=utc_now_naive(),
-        cashier_name=user.email,
+        cashier_name=acting_user().actor_label,
         payment_mode="cash",
         cash_tendered=cash_tendered,
         change_amount=change_amount,
@@ -531,7 +531,7 @@ def create_invoice():
         entity_id=invoice.id,
         action="create",
         branch_id=branch_id,
-        actor=user.email,
+        actor=acting_user().actor_label,
         terminal_id=user.machine_identification_number,
         after=_invoice_to_dict(invoice),
     )
@@ -552,9 +552,9 @@ def create_invoice():
 
 @invoices_bp.route("/", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("invoices")
 def list_invoices():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     try:
         branch_id = resolve_branch_id(
             request.args.get("branch_id"), required=False
@@ -649,9 +649,9 @@ def list_invoices():
 
 @invoices_bp.route("/export", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("invoices", "reports")
 def export_invoices():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     date_value = request.args.get("date")
     if not date_value:
         return jsonify({"error": "date is required"}), 400
@@ -777,7 +777,7 @@ def export_invoices():
         entity_id=int(selected_date.strftime("%Y%m%d")),
         action="export",
         branch_id=branch_id,
-        actor=user.email,
+        actor=acting_user().actor_label,
         terminal_id=user.machine_identification_number,
         after={"format": "xlsx", "business_date": selected_date},
     )
@@ -792,7 +792,7 @@ def export_invoices():
 
 @invoices_bp.route("/<int:invoice_id>", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("pos", "invoices", "reports")
 def get_invoice(invoice_id):
     try:
         invoice = _invoice_query(request.args.get("branch_id")).filter_by(id=invoice_id).first()
@@ -805,9 +805,9 @@ def get_invoice(invoice_id):
 
 @invoices_bp.route("/<int:invoice_id>/void", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("sales.void")
 def void_invoice(invoice_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json() or {}
     try:
         invoice = (
@@ -886,7 +886,7 @@ def void_invoice(invoice_id):
     invoice.status = "voided"
     invoice.voided_at = voided_at.replace(tzinfo=None)
     invoice.voided_reason = reason
-    invoice.voided_by = user.email
+    invoice.voided_by = acting_user().actor_label
 
     adjustment = append_post_close_void_adjustment(
         invoice=invoice,
@@ -903,7 +903,7 @@ def void_invoice(invoice_id):
             entity_id=adjustment.id,
             action="create",
             branch_id=invoice.branch_id,
-            actor=user.email,
+            actor=acting_user().actor_label,
             terminal_id=user.machine_identification_number,
             after=adjustment_to_dict(adjustment),
         )
@@ -926,7 +926,7 @@ def void_invoice(invoice_id):
         entity_id=invoice.id,
         action="void",
         branch_id=invoice.branch_id,
-        actor=user.email,
+        actor=acting_user().actor_label,
         terminal_id=user.machine_identification_number,
         before=before,
         after=_invoice_to_dict(invoice),
@@ -1030,7 +1030,7 @@ section{{margin:8px 0}} @media print{{button{{display:none}}}}
 
 @invoices_bp.route("/<int:invoice_id>/print", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("pos", "invoices")
 def print_invoice(invoice_id):
     try:
         invoice = _invoice_query(request.args.get("branch_id")).filter_by(id=invoice_id).first()
@@ -1043,9 +1043,9 @@ def print_invoice(invoice_id):
 
 @invoices_bp.route("/<int:invoice_id>/reprint", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("pos", "invoices")
 def reprint_invoice(invoice_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json(silent=True) or {}
     try:
         invoice = _invoice_query(data.get("branch_id")).filter_by(
@@ -1064,7 +1064,7 @@ def reprint_invoice(invoice_id):
         entity_id=invoice.id,
         action="reprint",
         branch_id=invoice.branch_id,
-        actor=user.email,
+        actor=acting_user().actor_label,
         terminal_id=user.machine_identification_number,
         after={
             "invoice_number": invoice.invoice_number,

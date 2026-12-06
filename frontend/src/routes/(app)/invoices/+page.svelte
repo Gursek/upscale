@@ -9,6 +9,8 @@
     import * as Dialog from "$lib/components/ui/dialog";
     import * as AlertDialog from "$lib/components/ui/alert-dialog";
     import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import { auth } from "$lib/stores/auth";
+    import { can } from "$lib/permissions";
     import {
         ReceiptText, Search, Eye,
         Ban, Loader2, ChevronDown, ChevronUp,
@@ -302,6 +304,7 @@
                         <Download class="size-4 mr-1" />
                         Export Invoices and Voids
                     </Button>
+                    {#if can($auth, "reports")}
                     <Button variant="outline" size="sm" onclick={() => downloadFile(`/readings/ejournal/export?date=${selectedDate}`, `ejournal-${selectedDate}.txt`)}>
                         <Download class="size-4 mr-1" />
                         Export E-Journal
@@ -310,10 +313,13 @@
                         <Download class="size-4 mr-1" />
                         Export Discount Books
                     </Button>
+                    {/if}
+                    {#if can($auth, "compliance")}
                     <Button variant="outline" size="sm" onclick={() => downloadFile(`/compliance/audit-log/export?date=${selectedDate}`, `activity-log-${selectedDate}.xlsx`)}>
                         <Download class="size-4 mr-1" />
                         Export Activity Log
                     </Button>
+                    {/if}
                 </div>
             {/if}
             <div class="relative">
@@ -374,7 +380,7 @@
                                     onclick={() => openViewDialog(invoice)}>
                                     <Eye class="size-4" />
                                 </Button>
-                                {#if invoice.status === "active"}
+                                {#if invoice.status === "active" && can($auth, "sales.void")}
                                     <Button variant="ghost" size="icon"
                                         aria-label="Void invoice #{invoice.invoice_number}"
                                         onclick={() => openVoidDialog(invoice)}>
@@ -404,6 +410,7 @@
                 Generate end-of-shift (X-Reading) or end-of-day (Z-Reading) reports as required by BIR RMO 24-2023.
             </p>
             <div class="flex gap-2 flex-wrap">
+                {#if can($auth, "pos")}
                 <Button variant="outline" size="sm" onclick={async () => {
                     try {
                         const r = await apiJson<any>("/readings/x", { method: "POST", body: JSON.stringify({}) });
@@ -412,10 +419,14 @@
                 }}>
                     X-Reading (End of Shift)
                 </Button>
+                {/if}
+                {#if can($auth, "readings.z")}
                 <Button variant="outline" size="sm" onclick={() => { zPassword = ""; zDialogOpen = true; }}>
                     <LockKeyhole class="size-4 mr-1" />
                     Z-Reading (End of Day)
                 </Button>
+                {/if}
+                {#if can($auth, "reports")}
                 <Button variant="outline" size="sm" onclick={() => downloadFile(
                     `/readings/ejournal/export?date=${new Date().toISOString().slice(0, 10)}`,
                     `ejournal-${new Date().toISOString().slice(0, 10)}.txt`
@@ -423,6 +434,7 @@
                     <Download class="size-4 mr-1" />
                     Export Today's E-Journal
                 </Button>
+                {/if}
             </div>
             {#if zReadings.length > 0}
                 <ul class="divide-y border rounded-lg" aria-label="Z-Reading entries">
@@ -550,7 +562,7 @@
                 <Button variant="outline" size="sm" onclick={() => openInvoiceDocument(selectedInvoice, true)}>
                     <Printer class="size-4 mr-1" /> Reprint
                 </Button>
-                {#if selectedInvoice.status === "active"}
+                {#if selectedInvoice.status === "active" && can($auth, "sales.void")}
                     <Button variant="destructive" size="sm"
                         onclick={() => { viewDialogOpen = false; openVoidDialog(selectedInvoice); }}>
                         <Ban class="size-4 mr-1" /> Void Invoice

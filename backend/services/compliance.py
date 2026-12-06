@@ -50,8 +50,11 @@ def add_audit_event(
     if actor is None or terminal_id is None:
         from models.user import User
 
-        owner = User.query.get(user_id)
-        actor = actor or (owner.email if owner else None)
+        owner = db.session.get(User, user_id)
+        # The actor is the person signed in, not the business account the
+        # event is recorded against (RMO 24-2023 IV(5)(c): who did what).
+        acting = db.session.get(User, membership.user_id) if membership else owner
+        actor = actor or (acting.actor_label if acting else None)
         terminal_id = terminal_id or (
             owner.machine_identification_number if owner else None
         )

@@ -2,6 +2,8 @@
     import { onMount } from "svelte";
     import { tick } from "svelte";
     import { auth } from "$lib/stores/auth";
+    import { canOpen } from "$lib/permissions";
+    import PinSwitchDialog from "$lib/components/PinSwitchDialog.svelte";
     import { cart, cartSummary } from "$lib/stores/cart";
     import { apiJson, apiFetch, API_BASE, OfflineInvoiceQueuedError, revokeCurrentSession } from "$lib/api";
     import { goto } from "$app/navigation";
@@ -23,7 +25,7 @@
     import {
         ShoppingBasket, ShoppingCart, Trash2, Loader2, Search,
         Scale, FileBarChart, LayoutDashboard, LayoutGrid, Package, ReceiptText,
-        Users, LogOut, Settings, Plus, Minus,
+        Users, LogOut, Settings, Plus, Minus, UserRoundCog,
         ScanLine, X, Ban, CloudOff, Clock3, Monitor
     } from "lucide-svelte";
 
@@ -47,6 +49,7 @@
     };
 
     // --- State ---
+    let pinSwitchOpen = $state(false);
     let products = $state<any[]>([]);
     let activeCategory = $state("all");
     let searchTerm = $state("");
@@ -699,28 +702,45 @@
                     <span>{queueStatusLabel}</span>
                 </div>
             {/if}
+            {#if canOpen($auth, "/shifts")}
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Cashier shifts" onclick={() => goto("/shifts")}>
                 <Clock3 class="size-4" />
             </Button>
+            {/if}
+            {#if canOpen($auth, "/dashboard")}
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Dashboard" onclick={() => goto("/dashboard")}>
                 <LayoutDashboard class="size-4" />
             </Button>
+            {/if}
+            {#if canOpen($auth, "/inventory")}
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Inventory" onclick={() => goto("/inventory")}>
                 <Package class="size-4" />
             </Button>
+            {/if}
+            {#if canOpen($auth, "/invoices")}
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Sales history" onclick={() => goto("/invoices")}>
                 <ReceiptText class="size-4" />
             </Button>
+            {/if}
+            {#if canOpen($auth, "/reports")}
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="BIR reports" onclick={() => goto("/reports")}>
                 <FileBarChart class="size-4" />
             </Button>
+            {/if}
+            {#if canOpen($auth, "/suppliers")}
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Suppliers" onclick={() => goto("/suppliers")}>
                 <Users class="size-4" />
             </Button>
+            {/if}
+            {#if canOpen($auth, "/settings")}
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Settings" onclick={() => goto("/settings")}>
                 <Settings class="size-4" />
             </Button>
+            {/if}
             <div class="w-px h-4 bg-border mx-1"></div>
+            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Switch cashier" title="Switch cashier" onclick={() => (pinSwitchOpen = true)}>
+                <UserRoundCog class="size-4" />
+            </Button>
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Log out" onclick={logout}>
                 <LogOut class="size-4" />
             </Button>
@@ -1677,3 +1697,5 @@
         </Dialog.Footer>
     </Dialog.Content>
 </Dialog.Root>
+
+<PinSwitchDialog bind:open={pinSwitchOpen} />

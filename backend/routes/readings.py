@@ -23,8 +23,8 @@ from services.business_time import (
     to_business_iso,
 )
 from services.compliance import add_audit_event
-from services.rbac import roles_required
-from services.auth_context import current_membership
+from services.rbac import permission_required, roles_required
+from services.auth_context import current_membership, acting_user, business_account_id
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 
 readings_bp = Blueprint("readings", __name__)
@@ -107,9 +107,9 @@ def _reading_query(model, branch_id=None):
 
 @readings_bp.route("/x", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("pos")
 def create_x_reading():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json() or {}
     user = User.query.get(user_id)
     membership = current_membership()
@@ -140,7 +140,7 @@ def create_x_reading():
         entity_id=reading.id,
         action="generate",
         branch_id=branch_id,
-        actor=user.email,
+        actor=acting_user().actor_label,
         terminal_id=user.machine_identification_number,
         after=_x_to_dict(reading),
     )
@@ -151,9 +151,9 @@ def create_x_reading():
 
 @readings_bp.route("/z", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("readings.z")
 def create_z_reading():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json() or {}
     user = User.query.get(user_id)
     membership = current_membership()
@@ -198,7 +198,7 @@ def create_z_reading():
         entity_id=reading.id,
         action="generate",
         branch_id=branch_id,
-        actor=user.email,
+        actor=acting_user().actor_label,
         terminal_id=user.machine_identification_number,
         after=_z_to_dict(reading),
     )
@@ -213,7 +213,7 @@ def create_z_reading():
 
 @readings_bp.route("/x", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("pos", "invoices", "reports")
 def list_x_readings():
     try:
         readings = _reading_query(
@@ -226,7 +226,7 @@ def list_x_readings():
 
 @readings_bp.route("/z", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("pos", "invoices", "reports")
 def list_z_readings():
     try:
         readings = _reading_query(
@@ -260,9 +260,9 @@ def _category_breakdown(user_id, organization_id, branch_id, business_date):
 
 @readings_bp.route("/z/<int:reading_id>/export", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("reports")
 def export_z_reading(reading_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     try:
         reading = _reading_query(ZReading).filter_by(id=reading_id).first()
     except TenantScopeError as exc:
@@ -403,9 +403,9 @@ def export_z_reading(reading_id):
 
 @readings_bp.route("/ejournal/export", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("reports")
 def export_ejournal():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     membership = current_membership()
     requested_date = request.args.get("date")
     try:
@@ -528,9 +528,9 @@ def export_ejournal():
 
 @readings_bp.route("/statutory-discounts/export", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("reports")
 def export_statutory_discounts():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     membership = current_membership()
     requested_date = request.args.get("date")
     try:

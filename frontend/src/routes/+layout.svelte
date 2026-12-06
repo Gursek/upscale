@@ -7,10 +7,25 @@
 	import { API_BASE, apiJson, revokeCurrentSession } from '$lib/api';
 	import { drainOfflineQueue } from '$lib/offline-queue';
 	import { auth } from '$lib/stores/auth';
+	import { canOpen, homePath } from '$lib/permissions';
 
 	let { children } = $props();
 	let ready = $state(false);
 	const IDLE_TIMEOUT_MS = 8 * 60 * 60 * 1000;
+	const PUBLIC_PATHS = ['/login', '/register', '/offline'];
+
+	// Keep in-app navigation inside what this person may use. The server
+	// enforces permissions; this only avoids showing pages that would 403.
+	$effect(() => {
+		const user = $auth;
+		const path = page.url.pathname;
+		if (!ready || !user || PUBLIC_PATHS.includes(path)) return;
+		if (user.must_change_password && path !== '/account') {
+			void goto('/account', { replaceState: true });
+		} else if (!canOpen(user, path)) {
+			void goto(homePath(user), { replaceState: true });
+		}
+	});
 
 	onMount(() => {
 		let idleTimer: ReturnType<typeof setTimeout>;
@@ -62,6 +77,12 @@
 			try {
 				const user = await apiJson<any>('/auth/me');
 				auth.login(user, token);
+				const path = page.url.pathname;
+				if (user.must_change_password && path !== '/account') {
+					await goto('/account', { replaceState: true });
+				} else if (!canOpen(user, path) || path === '/') {
+					await goto(homePath(user), { replaceState: true });
+				}
 				ready = true;
 			} catch {
 				auth.logout();

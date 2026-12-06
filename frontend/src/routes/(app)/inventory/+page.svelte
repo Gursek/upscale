@@ -12,6 +12,7 @@
     import * as Dialog from "$lib/components/ui/dialog";
     import * as AlertDialog from "$lib/components/ui/alert-dialog";
     import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import { can } from "$lib/permissions";
     import {
         Plus, Pencil, Archive, RotateCcw, Trash2,
         Loader2, Package, AlertTriangle,
@@ -506,9 +507,11 @@
     <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
         <Package class="size-5 text-primary" />
         <h1 class="font-semibold text-sm flex-1">Inventory</h1>
+        {#if can($auth, "products")}
         <Button size="sm" onclick={openCreateDialog} aria-label="Add new product">
             <Plus class="size-4 mr-1" /> Add Product
         </Button>
+        {/if}
         <AppQuickNav current="/inventory" />
     </header>
 
@@ -740,6 +743,7 @@
                                 <p class="whitespace-nowrap text-sm">{formatStock(product.low_stock_threshold, product.unit)}</p>
                                 <p class="whitespace-nowrap text-sm font-medium">₱{Number(product.price).toFixed(2)}</p>
                                 <div class="flex items-center justify-end gap-1 shrink-0">
+                                    {#if can($auth, "inventory")}
                                     <Button variant="ghost" size="icon" class="size-10"
                                         aria-label="Restock {product.name}"
                                         onclick={() => openRestockDialog(product)}>
@@ -755,6 +759,8 @@
                                         onclick={() => openAdjustDialog(product)}>
                                         <SlidersHorizontal class="size-4" />
                                     </Button>
+                                    {/if}
+                                    {#if can($auth, "products")}
                                     <Button variant="ghost" size="icon" class="size-10"
                                         aria-label="Edit {product.name}"
                                         onclick={() => openEditDialog(product)}>
@@ -765,6 +771,7 @@
                                         onclick={() => { selectedProduct = product; archiveDialogOpen = true; }}>
                                         <Archive class="size-4" />
                                     </Button>
+                                    {/if}
                                 </div>
                             </div>
                         {/each}
@@ -820,6 +827,7 @@
                                     </p>
                                 </div>
                                 <div class="flex items-center gap-1 shrink-0">
+                                    {#if can($auth, "products")}
                                     <Button variant="ghost" size="icon"
                                         aria-label="Restore {product.name}"
                                         onclick={() => restoreProduct(product)}>
@@ -830,6 +838,7 @@
                                         onclick={() => { selectedProduct = product; deleteDialogOpen = true; }}>
                                         <Trash2 class="size-4 text-destructive" />
                                     </Button>
+                                    {/if}
                                 </div>
                             </div>
                         {/each}

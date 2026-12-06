@@ -104,3 +104,35 @@ def load_membership_from_jwt(jwt_payload):
 
 def current_membership():
     return get_current_user()
+
+
+def business_account_for(organization_id):
+    """Return the User row holding the organization's business profile.
+
+    Business settings (seller identity, BIR registration fields, invoice and
+    reset counters, business-day cutoff) still live on this legacy account
+    row. Every member of the organization acts on behalf of it, so a cashier
+    with their own login uses the shop's invoice series, not a new one.
+    """
+    organization = db.session.get(Organization, organization_id)
+    if organization and organization.account_user_id:
+        return db.session.get(User, organization.account_user_id)
+    owner_membership = (
+        Membership.query
+        .filter_by(organization_id=organization_id, role="owner")
+        .order_by(Membership.id)
+        .first()
+    )
+    return db.session.get(User, owner_membership.user_id) if owner_membership else None
+
+
+def business_account_id():
+    membership = current_membership()
+    account = business_account_for(membership.organization_id)
+    return account.id
+
+
+def acting_user():
+    """The person who is signed in (may differ from the business account)."""
+    membership = current_membership()
+    return db.session.get(User, membership.user_id)

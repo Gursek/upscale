@@ -23,6 +23,12 @@ class Membership(db.Model):
     )
     branch_id = db.Column(db.Integer)
     role = db.Column(db.String(20), nullable=False)
+    # JSON list of module keys. NULL means "use the role preset".
+    module_grants = db.Column(db.Text)
+    # Quick-switch PIN for shared terminals (hashed, 4-6 digits).
+    pin_hash = db.Column(db.String(255))
+    pin_failed_attempts = db.Column(db.Integer, nullable=False, default=0)
+    pin_locked_until = db.Column(db.DateTime(timezone=True))
     status = db.Column(db.String(20), nullable=False, default="active")
     invited_by_user_id = db.Column(
         db.Integer, db.ForeignKey("users.id", ondelete="RESTRICT")
@@ -73,7 +79,7 @@ class Membership(db.Model):
             sqlite_where=db.text("branch_id IS NOT NULL"),
         ),
         db.CheckConstraint(
-            "role IN ('owner', 'manager', 'cashier', 'auditor')",
+            "role IN ('owner', 'manager', 'cashier', 'stock_counter', 'auditor')",
             name="ck_membership_role",
         ),
         db.CheckConstraint(

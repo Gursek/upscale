@@ -9,7 +9,12 @@ class User(db.Model):
     __tablename__ = "users"
 
     id = db.Column(db.Integer, primary_key=True)
-    email = db.Column(db.String(120), unique=True, nullable=False)
+    # Owners sign in with email. Staff created by an owner may have only a
+    # username, so email is optional; at least one of the two is required.
+    email = db.Column(db.String(120), unique=True, nullable=True)
+    username = db.Column(db.String(50), unique=True, nullable=True)
+    display_name = db.Column(db.String(150))
+    must_change_password = db.Column(db.Boolean, nullable=False, default=False)
     password_hash = db.Column(db.String(255), nullable=False)
     status = db.Column(db.String(20), nullable=False, default="active")
     role = db.Column(db.String(20), nullable=False, default="owner")
@@ -72,7 +77,16 @@ class User(db.Model):
             "status IN ('active', 'disabled')",
             name="ck_user_status",
         ),
+        db.CheckConstraint(
+            "email IS NOT NULL OR username IS NOT NULL",
+            name="ck_user_login_identifier",
+        ),
     )
+
+    @property
+    def actor_label(self) -> str:
+        """Name recorded as cashier/actor on documents and audit entries."""
+        return self.display_name or self.username or self.email or f"user-{self.id}"
 
     def next_invoice_number(self):
         """Returns zero-padded 6-digit invoice number and increments counter."""

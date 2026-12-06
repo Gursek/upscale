@@ -7,8 +7,8 @@ from models.db import db
 from models.supplier import Supplier
 from services.compliance import add_audit_event
 from services.business_time import to_business_iso
-from services.rbac import roles_required
-from services.auth_context import current_membership
+from services.rbac import permission_required, roles_required
+from services.auth_context import current_membership, acting_user, business_account_id
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 
 suppliers_bp = Blueprint("suppliers", __name__)
@@ -49,7 +49,7 @@ def _supplier_query(branch_id=None):
 
 @suppliers_bp.route("/", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("suppliers")
 def list_suppliers():
     try:
         query = _supplier_query(request.args.get("branch_id"))
@@ -61,7 +61,7 @@ def list_suppliers():
 
 @suppliers_bp.route("/archived", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("suppliers")
 def list_archived_suppliers():
     try:
         query = _supplier_query(request.args.get("branch_id"))
@@ -73,9 +73,9 @@ def list_archived_suppliers():
 
 @suppliers_bp.route("/", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("suppliers")
 def create_supplier():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json() or {}
     membership = current_membership()
     try:
@@ -105,9 +105,9 @@ def create_supplier():
 
 @suppliers_bp.route("/<int:supplier_id>", methods=["PUT"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("suppliers")
 def update_supplier(supplier_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json() or {}
     try:
         supplier = _supplier_query(data.get("branch_id")).filter_by(id=supplier_id).first()
@@ -131,9 +131,9 @@ def update_supplier(supplier_id):
 
 @suppliers_bp.route("/<int:supplier_id>/archive", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("suppliers")
 def archive_supplier(supplier_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json(silent=True) or {}
     try:
         supplier = _supplier_query(data.get("branch_id")).filter_by(id=supplier_id).first()
@@ -155,9 +155,9 @@ def archive_supplier(supplier_id):
 
 @suppliers_bp.route("/<int:supplier_id>/restore", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("suppliers")
 def restore_supplier(supplier_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json(silent=True) or {}
     try:
         supplier = _supplier_query(data.get("branch_id")).filter_by(
@@ -181,9 +181,9 @@ def restore_supplier(supplier_id):
 
 @suppliers_bp.route("/<int:supplier_id>", methods=["DELETE"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("suppliers")
 def delete_supplier(supplier_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json(silent=True) or {}
     try:
         supplier = _supplier_query(data.get("branch_id")).filter_by(id=supplier_id).first()

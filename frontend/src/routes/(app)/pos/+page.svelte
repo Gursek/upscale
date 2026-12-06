@@ -240,9 +240,9 @@
             if (outcome.type === "confirmed") {
                 successMessage = outcome.message;
                 setTimeout(() => successMessage = "", 6000);
-            } else if (outcome.type === "idempotent_recovered") {
+            } else if (outcome.type === "idempotent_recovered" || outcome.type === "handed_to_manager") {
                 recoveryMessage = outcome.message;
-                setTimeout(() => recoveryMessage = "", 8000);
+                setTimeout(() => recoveryMessage = "", 10000);
             }
         });
         const reconnect = () => void loadPosContext(false);

@@ -133,6 +133,7 @@ def create_app(test_config=None):
     from routes.payroll import payroll_bp
     from routes.branches import branches_bp
     from routes.returns import returns_bp
+    from routes.late_sales import late_sales_bp
 
     app.register_blueprint(products_bp, url_prefix="/api/products")
     app.register_blueprint(invoices_bp, url_prefix="/api/invoices")
@@ -150,6 +151,7 @@ def create_app(test_config=None):
     app.register_blueprint(payroll_bp, url_prefix="/api/payroll")
     app.register_blueprint(branches_bp, url_prefix="/api/branches")
     app.register_blueprint(returns_bp, url_prefix="/api/returns")
+    app.register_blueprint(late_sales_bp, url_prefix="/api/late-sales")
 
     @app.route("/api/health")
     def health():

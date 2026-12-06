@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createCheckoutIdentity } from "../src/lib/checkout-identity.ts";
-import { classifySyncResponse } from "../src/lib/offline-sync-policy.ts";
+import {
+    awaitingHandOver,
+    classifySyncResponse,
+    salesWaitingForShift,
+    shouldHandOver,
+} from "../src/lib/offline-sync-policy.ts";
 import {
     belongsToSessionContext,
     sessionContextFromToken,
@@ -72,4 +77,36 @@ test("sync responses have distinct confirmed, recovered, review, and retry state
     assert.equal(classifySyncResponse(429, {}), "transient_retry");
     assert.equal(classifySyncResponse(503, {}), "transient_retry");
     assert.equal(classifySyncResponse(201, {}), "transient_retry");
+});
+
+
+test("closed-shift and closed-day refusals are handed to managers", () => {
+    assert.equal(shouldHandOver(409, { code: "CASHIER_SHIFT_CLOSED" }), true);
+    assert.equal(shouldHandOver(409, { code: "TERMINAL_DAY_CLOSED" }), true);
+    assert.equal(shouldHandOver(409, { code: "IDENTITY_CONFLICT" }), false);
+    assert.equal(shouldHandOver(400, { code: "CASHIER_SHIFT_CLOSED" }), false);
+    assert.equal(
+        awaitingHandOver({ status: "needs_manager_review", lastErrorCode: "CASHIER_SHIFT_CLOSED" }),
+        true
+    );
+    assert.equal(
+        awaitingHandOver({ status: "needs_manager_review", lastErrorCode: "HTTP_400" }),
+        false
+    );
+    assert.equal(
+        awaitingHandOver({ status: "transient_retry", lastErrorCode: "CASHIER_SHIFT_CLOSED" }),
+        false
+    );
+});
+
+
+test("a shift can't close while its sales still wait to sync on this device", () => {
+    const queue = [
+        { id: 1, cashierShiftId: 7, status: "pending_sync" },
+        { id: 2, cashierShiftId: 7, status: "transient_retry" },
+        { id: 3, cashierShiftId: 7, status: "needs_manager_review" },
+        { id: 4, cashierShiftId: 8, status: "pending_sync" },
+    ];
+    assert.deepEqual(salesWaitingForShift(queue, 7).map((q) => q.id), [1, 2]);
+    assert.deepEqual(salesWaitingForShift(queue, 9), []);
 });

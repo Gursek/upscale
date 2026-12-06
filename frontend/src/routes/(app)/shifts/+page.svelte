@@ -32,6 +32,7 @@
         closed_at: string | null;
         opening_cash: number;
         expected_cash: number | null;
+        drawer_payouts: number;
         counted_cash: number | null;
         cash_variance: number | null;
         notes: string | null;
@@ -282,6 +283,9 @@
                                 <div><dt class="text-xs text-muted-foreground">Opening cash</dt><dd class="font-medium">{money(shift.opening_cash)}</dd></div>
                                 <div><dt class="text-xs text-muted-foreground">Cashier membership</dt><dd class="font-medium">#{shift.cashier_membership_id}</dd></div>
                                 <div><dt class="text-xs text-muted-foreground">Opened by</dt><dd class="font-medium">#{shift.opened_by_membership_id}</dd></div>
+                                {#if shift.drawer_payouts > 0}
+                                    <div class="col-span-2"><dt class="text-xs text-muted-foreground">Paid out of this drawer (expenses)</dt><dd class="font-medium">−{money(shift.drawer_payouts)} <span class="text-xs font-normal text-muted-foreground">· taken off expected cash at close</span></dd></div>
+                                {/if}
                             </dl>
                             {#if shift.notes}<p class="mt-3 text-sm text-muted-foreground">{shift.notes}</p>{/if}
 
@@ -322,7 +326,7 @@
                         {@const terminal = terminalFor(shift.terminal_id)}
                         <article class="grid gap-3 px-5 py-4 text-sm sm:grid-cols-[minmax(0,1.4fr)_repeat(4,minmax(0,0.7fr))] sm:items-center">
                             <div><p class="font-medium">{terminal?.name ?? `Terminal ${shift.terminal_id}`}</p><p class="text-xs text-muted-foreground">Closed {formatDateTime(shift.closed_at)}</p></div>
-                            <div><p class="text-xs text-muted-foreground">Expected</p><p class="font-medium">{money(shift.expected_cash)}</p></div>
+                            <div><p class="text-xs text-muted-foreground">Expected</p><p class="font-medium">{money(shift.expected_cash)}</p>{#if shift.drawer_payouts > 0}<p class="text-xs text-muted-foreground">after {money(shift.drawer_payouts)} payouts</p>{/if}</div>
                             <div><p class="text-xs text-muted-foreground">Counted</p><p class="font-medium">{money(shift.counted_cash)}</p></div>
                             <div><p class="text-xs text-muted-foreground">Variance</p><p class="font-medium {Number(shift.cash_variance) < 0 ? 'text-destructive' : ''}">{money(shift.cash_variance)}</p></div>
                             <div><p class="text-xs text-muted-foreground">Approved by</p><p class="font-medium">#{shift.closed_by_membership_id}</p></div>

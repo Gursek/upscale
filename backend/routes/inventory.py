@@ -12,8 +12,8 @@ from models.user import User
 from services.compliance import add_audit_event
 from models.ejournal import EJournalEntry
 from services.business_time import business_today, to_business_iso
-from services.rbac import roles_required
-from services.auth_context import current_membership
+from services.rbac import permission_required, roles_required
+from services.auth_context import current_membership, acting_user, business_account_id
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 
 inventory_bp = Blueprint("inventory", __name__)
@@ -79,9 +79,9 @@ def _inventory_record(product_id, branch_id):
 
 @inventory_bp.route("/restock", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("inventory")
 def restock_product():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json() or {}
     membership = current_membership()
     try:
@@ -139,9 +139,9 @@ def restock_product():
 
 @inventory_bp.route("/adjust", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("inventory")
 def adjust_stock():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json() or {}
     membership = current_membership()
     try:
@@ -208,9 +208,9 @@ def adjust_stock():
 
 @inventory_bp.route("/history", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("inventory")
 def inventory_history():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     product_id = request.args.get("product_id", type=int)
     limit = min(request.args.get("limit", 50, type=int), 100)
     membership = current_membership()

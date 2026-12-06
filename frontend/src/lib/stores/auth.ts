@@ -1,8 +1,14 @@
 import { writable, derived } from "svelte/store";
 
-interface User {
+export type Role = "owner" | "manager" | "cashier" | "stock_counter" | "auditor";
+
+export interface User {
     id: number;
-    email: string;
+    email: string | null;
+    username: string | null;
+    display_name: string;
+    must_change_password: boolean;
+    permissions: string[];
     business_name: string;
     business_address?: string | null;
     tin?: string | null;
@@ -12,14 +18,14 @@ interface User {
     sells_retail: boolean;
     sells_veggies: boolean;
     onboarding_completed: boolean;
-    role: "owner" | "manager" | "cashier" | "auditor";
+    role: Role;
     context: {
         membership_id: number;
         organization_id: number;
         organization_name: string;
         branch_id: number | null;
         branch_name: string | null;
-        role: "owner" | "manager" | "cashier" | "auditor";
+        role: Role;
     };
 }
 

@@ -79,6 +79,9 @@ def create_app(test_config=None):
     db.init_app(app)
     migrate.init_app(app, db)
     CORS(app, resources={r"/api/*": {"origins": allowed_origins}})
+    from services.request_timing import init_request_timing
+
+    init_request_timing(app)
     jwt = JWTManager(app)
 
     @jwt.user_lookup_loader
@@ -125,6 +128,9 @@ def create_app(test_config=None):
     from routes.compliance import compliance_bp
     from routes.terminals import terminals_bp
     from routes.cashier_shifts import cashier_shifts_bp
+    from routes.staff import staff_bp
+    from routes.expenses import expenses_bp
+    from routes.payroll import payroll_bp
 
     app.register_blueprint(products_bp, url_prefix="/api/products")
     app.register_blueprint(invoices_bp, url_prefix="/api/invoices")
@@ -137,6 +143,9 @@ def create_app(test_config=None):
     app.register_blueprint(compliance_bp, url_prefix="/api/compliance")
     app.register_blueprint(terminals_bp, url_prefix="/api/terminals")
     app.register_blueprint(cashier_shifts_bp, url_prefix="/api/cashier-shifts")
+    app.register_blueprint(staff_bp, url_prefix="/api/staff")
+    app.register_blueprint(expenses_bp, url_prefix="/api/expenses")
+    app.register_blueprint(payroll_bp, url_prefix="/api/payroll")
 
     @app.route("/api/health")
     def health():

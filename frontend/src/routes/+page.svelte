@@ -3,6 +3,7 @@
     import { goto } from "$app/navigation";
     import { auth } from "$lib/stores/auth";
     import { apiJson } from "$lib/api";
+    import { homePath } from "$lib/permissions";
     import { ShoppingBasket } from "lucide-svelte";
 
     onMount(async () => {
@@ -14,7 +15,7 @@
         try {
             const user = await apiJson<any>("/auth/me");
             auth.login(user, token);
-            goto("/dashboard");
+            goto(homePath(user));
         } catch {
             goto("/login");
         }

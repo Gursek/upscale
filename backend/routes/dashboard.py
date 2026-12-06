@@ -17,7 +17,8 @@ from services.business_time import (
     local_interval_to_utc,
     to_business_iso,
 )
-from services.auth_context import current_membership
+from services.auth_context import current_membership, acting_user, business_account_id
+from services.rbac import permission_required
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 
 
@@ -26,8 +27,9 @@ dashboard_bp = Blueprint("dashboard", __name__)
 
 @dashboard_bp.route("/", methods=["GET"])
 @jwt_required()
+@permission_required("pos", "invoices", "reports")
 def get_dashboard():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     user = User.query.get(user_id)
     membership = current_membership()
     try:

@@ -15,6 +15,9 @@ class Supplier(db.Model):
 
     name = db.Column(db.String(150), nullable=False)
     contact_info = db.Column(db.String(255))
+    address = db.Column(db.String(255))
+    tin = db.Column(db.String(20))
+    payment_terms = db.Column(db.String(100))
     products_supplied = db.Column(db.Text)  # free-text or comma-separated for now
 
     is_archived = db.Column(db.Boolean, default=False)

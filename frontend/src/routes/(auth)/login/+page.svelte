@@ -2,6 +2,7 @@
     import { goto } from "$app/navigation";
     import { auth } from "$lib/stores/auth";
     import { apiJson } from "$lib/api";
+    import { homePath } from "$lib/permissions";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
     import { Label } from "$lib/components/ui/label";
@@ -54,7 +55,7 @@
                 return;
             }
             auth.login(res.user, res.access_token, res.refresh_token);
-            goto("/dashboard");
+            goto(res.user.must_change_password ? "/account" : homePath(res.user));
         } catch (e: any) {
             error = e.message;
         } finally {
@@ -200,8 +201,8 @@
                         </Button>
                     {:else}
                         <div class="space-y-2">
-                            <Label for="email">Email</Label>
-                            <Input id="email" type="email" placeholder="you@example.com" bind:value={email} autocomplete="email" />
+                            <Label for="email">Email or username</Label>
+                            <Input id="email" type="text" placeholder="you@example.com or ana" bind:value={email} autocomplete="username" autocapitalize="none" />
                         </div>
 
                         <div class="space-y-2">

@@ -4,7 +4,9 @@ from datetime import datetime, date, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
 import json
+from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 from html import escape
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -29,8 +31,8 @@ from services.business_time import (
 )
 from services.compliance import add_audit_event, canonical_json, seller_snapshot
 from services.discounts import compute_statutory_discount
-from services.rbac import roles_required
-from services.auth_context import current_membership
+from services.rbac import permission_required, roles_required
+from services.auth_context import current_membership, acting_user, business_account_id
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 from services.invoice_submission import (
     InvoiceSubmissionError,
@@ -52,6 +54,9 @@ class SaleShiftContextError(ValueError):
         self.status_code = status_code
         self.code = code
         self.manager_review_required = manager_review_required
+
+
+MAX_INVOICE_PAGE_SIZE = 200
 
 
 def _invoice_query(branch_id=None):
@@ -248,9 +253,9 @@ def _invoice_to_dict(inv: Invoice) -> dict:
 
 @invoices_bp.route("/", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("pos")
 def create_invoice():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     user = User.query.filter_by(id=user_id).with_for_update().first()
     data = request.get_json(silent=True)
     membership = current_membership()
@@ -440,7 +445,7 @@ def create_invoice():
         invoice_number=invoice_number,
         invoice_type=data.get("invoice_type", "cash"),
         date_time=utc_now_naive(),
-        cashier_name=user.email,
+        cashier_name=acting_user().actor_label,
         payment_mode="cash",
         cash_tendered=cash_tendered,
         change_amount=change_amount,
@@ -526,7 +531,7 @@ def create_invoice():
         entity_id=invoice.id,
         action="create",
         branch_id=branch_id,
-        actor=user.email,
+        actor=acting_user().actor_label,
         terminal_id=user.machine_identification_number,
         after=_invoice_to_dict(invoice),
     )
@@ -547,9 +552,9 @@ def create_invoice():
 
 @invoices_bp.route("/", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("invoices")
 def list_invoices():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     try:
         branch_id = resolve_branch_id(
             request.args.get("branch_id"), required=False
@@ -579,15 +584,74 @@ def list_invoices():
     if status in ("active", "voided"):
         query = query.filter_by(status=status)
 
-    invoices = query.order_by(Invoice.date_time.desc()).all()
-    return jsonify([_invoice_to_dict(inv) for inv in invoices]), 200
+    limit_value = request.args.get("limit")
+    if limit_value is None:
+        # Legacy contract (frontends deployed before pagination): bare list.
+        invoices = (
+            query.options(selectinload(Invoice.items))
+            .order_by(Invoice.date_time.desc(), Invoice.id.desc())
+            .all()
+        )
+        return jsonify([_invoice_to_dict(inv) for inv in invoices]), 200
+
+    try:
+        limit = int(limit_value)
+        offset = int(request.args.get("offset", 0))
+    except ValueError:
+        return jsonify({"error": "limit and offset must be integers"}), 400
+    if not 1 <= limit <= MAX_INVOICE_PAGE_SIZE or offset < 0:
+        return jsonify({
+            "error": f"limit must be 1-{MAX_INVOICE_PAGE_SIZE} and offset must be >= 0"
+        }), 400
+
+    # Summary covers the whole period/status selection, not just this page
+    # and not the search box, matching what the invoices page displays.
+    summary_row = query.with_entities(
+        func.count(Invoice.id),
+        func.coalesce(func.sum(case((Invoice.status == "active", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Invoice.status == "voided", 1), else_=0)), 0),
+        func.coalesce(
+            func.sum(case((Invoice.status == "active", Invoice.total_amount), else_=0)),
+            0,
+        ),
+    ).order_by(None).one()
+
+    search = (request.args.get("q") or "").strip()
+    page_query = query
+    if search:
+        pattern = f"%{search.replace('%', '').replace('_', '')}%"
+        page_query = page_query.filter(or_(
+            Invoice.invoice_number.ilike(pattern),
+            Invoice.status.ilike(pattern),
+            Invoice.invoice_type.ilike(pattern),
+        ))
+    matching_count = page_query.order_by(None).count() if search else summary_row[0]
+
+    invoices = (
+        page_query.options(selectinload(Invoice.items))
+        .order_by(Invoice.date_time.desc(), Invoice.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return jsonify({
+        "items": [_invoice_to_dict(inv) for inv in invoices],
+        "total_count": int(matching_count),
+        "has_more": offset + len(invoices) < matching_count,
+        "summary": {
+            "invoice_count": int(summary_row[0]),
+            "active_count": int(summary_row[1]),
+            "voided_count": int(summary_row[2]),
+            "active_total": float(summary_row[3] or 0),
+        },
+    }), 200
 
 
 @invoices_bp.route("/export", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("invoices", "reports")
 def export_invoices():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     date_value = request.args.get("date")
     if not date_value:
         return jsonify({"error": "date is required"}), 400
@@ -608,7 +672,7 @@ def export_invoices():
     invoices = query.filter(
         Invoice.date_time >= start_dt,
         Invoice.date_time <= end_dt,
-    ).order_by(Invoice.date_time).all()
+    ).options(selectinload(Invoice.items)).order_by(Invoice.date_time).all()
     wb = Workbook()
     ws = wb.active
     ws.title = "Invoices and Voids"
@@ -713,7 +777,7 @@ def export_invoices():
         entity_id=int(selected_date.strftime("%Y%m%d")),
         action="export",
         branch_id=branch_id,
-        actor=user.email,
+        actor=acting_user().actor_label,
         terminal_id=user.machine_identification_number,
         after={"format": "xlsx", "business_date": selected_date},
     )
@@ -728,7 +792,7 @@ def export_invoices():
 
 @invoices_bp.route("/<int:invoice_id>", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("pos", "invoices", "reports")
 def get_invoice(invoice_id):
     try:
         invoice = _invoice_query(request.args.get("branch_id")).filter_by(id=invoice_id).first()
@@ -741,9 +805,9 @@ def get_invoice(invoice_id):
 
 @invoices_bp.route("/<int:invoice_id>/void", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("sales.void")
 def void_invoice(invoice_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json() or {}
     try:
         invoice = (
@@ -822,7 +886,7 @@ def void_invoice(invoice_id):
     invoice.status = "voided"
     invoice.voided_at = voided_at.replace(tzinfo=None)
     invoice.voided_reason = reason
-    invoice.voided_by = user.email
+    invoice.voided_by = acting_user().actor_label
 
     adjustment = append_post_close_void_adjustment(
         invoice=invoice,
@@ -839,7 +903,7 @@ def void_invoice(invoice_id):
             entity_id=adjustment.id,
             action="create",
             branch_id=invoice.branch_id,
-            actor=user.email,
+            actor=acting_user().actor_label,
             terminal_id=user.machine_identification_number,
             after=adjustment_to_dict(adjustment),
         )
@@ -862,7 +926,7 @@ def void_invoice(invoice_id):
         entity_id=invoice.id,
         action="void",
         branch_id=invoice.branch_id,
-        actor=user.email,
+        actor=acting_user().actor_label,
         terminal_id=user.machine_identification_number,
         before=before,
         after=_invoice_to_dict(invoice),
@@ -966,7 +1030,7 @@ section{{margin:8px 0}} @media print{{button{{display:none}}}}
 
 @invoices_bp.route("/<int:invoice_id>/print", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("pos", "invoices")
 def print_invoice(invoice_id):
     try:
         invoice = _invoice_query(request.args.get("branch_id")).filter_by(id=invoice_id).first()
@@ -979,9 +1043,9 @@ def print_invoice(invoice_id):
 
 @invoices_bp.route("/<int:invoice_id>/reprint", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("pos", "invoices")
 def reprint_invoice(invoice_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json(silent=True) or {}
     try:
         invoice = _invoice_query(data.get("branch_id")).filter_by(
@@ -1000,7 +1064,7 @@ def reprint_invoice(invoice_id):
         entity_id=invoice.id,
         action="reprint",
         branch_id=invoice.branch_id,
-        actor=user.email,
+        actor=acting_user().actor_label,
         terminal_id=user.machine_identification_number,
         after={
             "invoice_number": invoice.invoice_number,

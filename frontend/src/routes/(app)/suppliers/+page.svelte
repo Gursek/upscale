@@ -10,14 +10,22 @@
     import AppQuickNav from "$lib/components/AppQuickNav.svelte";
     import {
         Plus, Pencil, Archive, RotateCcw, Trash2,
-        Loader2, Users, Search, Phone, Package
+        Loader2, Users, Search, Phone, Package, MapPin, Wallet
     } from "lucide-svelte";
+    import { auth } from "$lib/stores/auth";
+    import { can } from "$lib/permissions";
 
     interface Supplier {
         id: number;
         name: string;
         contact_info: string | null;
         products_supplied: string | null;
+        address: string | null;
+        tin: string | null;
+        payment_terms: string | null;
+        expense_count?: number;
+        total_spent?: number;
+        last_expense_date?: string | null;
         is_archived: boolean;
         archived_at: string | null;
         created_at: string;
@@ -37,11 +45,21 @@
     let selectedSupplier = $state<Supplier | null>(null);
     let isEditing = $state(false);
 
-    let form = $state({
+    const blankForm = () => ({
         name: "",
         contact_info: "",
         products_supplied: "",
+        address: "",
+        tin: "",
+        payment_terms: "",
     });
+    let form = $state(blankForm());
+    let canSeeExpenses = $derived(can($auth, "expenses"));
+    let totalSpent = $derived(suppliers.reduce((sum, s) => sum + (s.total_spent ?? 0), 0));
+
+    function money(value: number) {
+        return `₱${value.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
 
     let filteredSuppliers = $derived(
         suppliers.filter((s) =>
@@ -79,7 +97,7 @@
 
     function openCreateDialog() {
         isEditing = false;
-        form = { name: "", contact_info: "", products_supplied: "" };
+        form = blankForm();
         supplierDialogOpen = true;
     }
 
@@ -90,6 +108,9 @@
             name: supplier.name,
             contact_info: supplier.contact_info ?? "",
             products_supplied: supplier.products_supplied ?? "",
+            address: supplier.address ?? "",
+            tin: supplier.tin ?? "",
+            payment_terms: supplier.payment_terms ?? "",
         };
         supplierDialogOpen = true;
     }
@@ -105,6 +126,9 @@
                 name: form.name.trim(),
                 contact_info: form.contact_info.trim() || null,
                 products_supplied: form.products_supplied.trim() || null,
+                address: form.address.trim() || null,
+                tin: form.tin.trim() || null,
+                payment_terms: form.payment_terms.trim() || null,
             };
             if (isEditing && selectedSupplier) {
                 await apiJson(`/suppliers/${selectedSupplier.id}`, {
@@ -181,6 +205,16 @@
     {/if}
 
     <div class="max-w-4xl mx-auto p-4 space-y-4">
+        {#if canSeeExpenses && totalSpent > 0}
+            <div class="bg-background rounded-xl border p-4 flex items-center gap-3">
+                <Wallet class="size-5 text-primary" />
+                <div class="flex-1">
+                    <p class="text-xs text-muted-foreground">Recorded spend across all suppliers</p>
+                    <p class="font-semibold tabular-nums">{money(totalSpent)}</p>
+                </div>
+                <Button variant="outline" size="sm" onclick={() => goto("/expenses")}>Open expenses</Button>
+            </div>
+        {/if}
 
         <div class="flex flex-col sm:flex-row gap-3">
             <div class="relative flex-1">
@@ -245,6 +279,19 @@
                                                 {supplier.contact_info}
                                             </span>
                                         {/if}
+                                        {#if supplier.address}
+                                            <span class="flex items-center gap-1">
+                                                <MapPin class="size-3 shrink-0" />
+                                                <span class="truncate">{supplier.address}</span>
+                                            </span>
+                                        {/if}
+                                        {#if supplier.tin || supplier.payment_terms}
+                                            <span>
+                                                {#if supplier.tin}TIN {supplier.tin}{/if}
+                                                {#if supplier.tin && supplier.payment_terms} · {/if}
+                                                {#if supplier.payment_terms}Terms: {supplier.payment_terms}{/if}
+                                            </span>
+                                        {/if}
                                         {#if supplier.products_supplied}
                                             <span class="flex items-start gap-1">
                                                 <Package class="size-3 shrink-0 mt-0.5" />
@@ -253,7 +300,24 @@
                                         {/if}
                                     </div>
                                 </div>
+                                {#if canSeeExpenses && (supplier.expense_count ?? 0) > 0}
+                                    <div class="text-right shrink-0">
+                                        <p class="text-sm font-semibold tabular-nums">{money(supplier.total_spent ?? 0)}</p>
+                                        <p class="text-xs text-muted-foreground">
+                                            {supplier.expense_count} record{supplier.expense_count === 1 ? "" : "s"}
+                                            {#if supplier.last_expense_date}· last {new Date(`${supplier.last_expense_date}T00:00:00`).toLocaleDateString([], { month: "short", day: "numeric" })}{/if}
+                                        </p>
+                                    </div>
+                                {/if}
                                 <div class="flex items-center gap-1 shrink-0">
+                                    {#if canSeeExpenses}
+                                        <Button variant="ghost" size="icon"
+                                            aria-label="Expenses for {supplier.name}"
+                                            title="Expense history"
+                                            onclick={(e) => { e.stopPropagation(); goto(`/expenses?supplier_id=${supplier.id}`); }}>
+                                            <Wallet class="size-4" />
+                                        </Button>
+                                    {/if}
                                     <Button variant="ghost" size="icon"
                                         aria-label="Edit {supplier.name}"
                                         onclick={(e) => { e.stopPropagation(); openEditDialog(supplier); }}>
@@ -336,6 +400,22 @@
                     class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring resize-none"
                     aria-label="Contact information"
                 ></textarea>
+            </div>
+
+            <div class="space-y-2">
+                <Label for="supplier-address">Address <span class="text-muted-foreground">(optional)</span></Label>
+                <Input id="supplier-address" placeholder="e.g. Balanga, Bataan" maxlength={255} bind:value={form.address} />
+            </div>
+
+            <div class="grid grid-cols-2 gap-3">
+                <div class="space-y-2">
+                    <Label for="supplier-tin">TIN <span class="text-muted-foreground">(optional)</span></Label>
+                    <Input id="supplier-tin" placeholder="000-000-000-00000" maxlength={20} bind:value={form.tin} />
+                </div>
+                <div class="space-y-2">
+                    <Label for="supplier-terms">Payment terms <span class="text-muted-foreground">(optional)</span></Label>
+                    <Input id="supplier-terms" placeholder="e.g. COD, 15 days" maxlength={100} bind:value={form.payment_terms} />
+                </div>
             </div>
 
             <div class="space-y-2">

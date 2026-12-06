@@ -22,25 +22,35 @@ class Organization(db.Model):
     default_currency = db.Column(db.String(3), nullable=False, default="PHP")
     timezone = db.Column(db.String(64), nullable=False, default="Asia/Manila")
     status = db.Column(db.String(20), nullable=False, default="active")
+    # The user row that holds the business profile, BIR registration fields
+    # and invoice counters (legacy single-account fields on User). Staff
+    # members act on behalf of this account; they never own business data.
+    account_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="RESTRICT")
+    )
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at = db.Column(
         db.DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )
 
-    branches = db.relationship("Branch", back_populates="organization", lazy="selectin")
+    # Loaded on access only: the organization is fetched on every
+    # authenticated request, and eager-loading these pulled the whole
+    # product catalogue each time.
+    branches = db.relationship("Branch", back_populates="organization", lazy="select")
     memberships = db.relationship(
         "Membership",
         back_populates="organization",
-        lazy="selectin",
+        lazy="select",
         overlaps="branch,memberships",
     )
     terminals = db.relationship(
         "Terminal",
         back_populates="organization",
-        lazy="selectin",
+        lazy="select",
         overlaps="branch,terminals",
     )
-    products = db.relationship("Product", back_populates="organization", lazy="selectin")
+    products = db.relationship("Product", back_populates="organization", lazy="select")
+    account_user = db.relationship("User", foreign_keys=[account_user_id])
 
     __table_args__ = (
         db.CheckConstraint(

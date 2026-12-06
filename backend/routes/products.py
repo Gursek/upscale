@@ -10,9 +10,10 @@ from supabase import create_client
 from models.db import db
 from models.branch_product import BranchProduct
 from models.product import Product
+from services.auth_context import acting_user, business_account_id
 from services.compliance import add_audit_event
 from services.business_time import to_business_iso
-from services.rbac import roles_required
+from services.rbac import permission_required, roles_required
 from services.tenant_scope import TenantScopeError, resolve_branch_id, tenant_membership
 from services.product_images import (
     LEGACY_LOCAL_PATH_PREFIX,
@@ -136,9 +137,9 @@ def _product_and_inventory(product_id, branch_id, *, archived=None, lock=False):
 
 @products_bp.route("/upload-image", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("products")
 def upload_product_image():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     membership = tenant_membership()
     try:
         branch_id = resolve_branch_id(
@@ -281,9 +282,9 @@ def list_archived_products():
 
 @products_bp.route("/", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("products")
 def create_product():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json() or {}
     try:
         branch_id = _branch_id(data)
@@ -340,9 +341,9 @@ def create_product():
 
 @products_bp.route("/<int:product_id>", methods=["PUT"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("products")
 def update_product(product_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     data = request.get_json() or {}
     try:
         branch_id = _branch_id(data)
@@ -404,9 +405,9 @@ def update_product(product_id):
 
 @products_bp.route("/<int:product_id>/archive", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("products")
 def archive_product(product_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     try:
         branch_id = _branch_id(request.get_json(silent=True) or {})
     except TenantScopeError as exc:
@@ -429,9 +430,9 @@ def archive_product(product_id):
 
 @products_bp.route("/<int:product_id>/restore", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("products")
 def restore_product(product_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     try:
         branch_id = _branch_id(request.get_json(silent=True) or {})
     except TenantScopeError as exc:
@@ -454,9 +455,9 @@ def restore_product(product_id):
 
 @products_bp.route("/<int:product_id>", methods=["DELETE"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("products")
 def delete_product(product_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     try:
         branch_id = _branch_id(request.get_json(silent=True) or {})
     except TenantScopeError as exc:

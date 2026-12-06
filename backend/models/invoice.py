@@ -73,6 +73,12 @@ class Invoice(db.Model):
         db.UniqueConstraint("user_id", "invoice_number", name="uq_invoice_user_number"),
         db.UniqueConstraint("id", "organization_id", name="uq_invoice_id_org"),
         db.Index(
+            "ix_invoices_org_branch_date_time",
+            "organization_id",
+            "branch_id",
+            "date_time",
+        ),
+        db.Index(
             "uq_invoice_org_client_transaction",
             "organization_id",
             "client_transaction_id",
@@ -116,7 +122,9 @@ class InvoiceItem(db.Model):
     __tablename__ = "invoice_items"
 
     id = db.Column(db.Integer, primary_key=True)
-    invoice_id = db.Column(db.Integer, db.ForeignKey("invoices.id"), nullable=False)
+    invoice_id = db.Column(
+        db.Integer, db.ForeignKey("invoices.id"), nullable=False, index=True
+    )
     product_id = db.Column(db.Integer, db.ForeignKey("products.id"))
 
     description = db.Column(db.String(255), nullable=False)

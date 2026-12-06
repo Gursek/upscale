@@ -13,8 +13,8 @@ from models.user import User
 from services.compliance import add_audit_event, canonical_json, compliance_readiness
 from models.db import db
 from services.business_time import business_day_utc_bounds, to_business_datetime
-from services.rbac import roles_required
-from services.auth_context import current_membership
+from services.rbac import permission_required, roles_required
+from services.auth_context import current_membership, acting_user, business_account_id
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 
 
@@ -23,9 +23,9 @@ compliance_bp = Blueprint("compliance", __name__)
 
 @compliance_bp.route("/readiness", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "auditor")
+@permission_required("compliance", "settings.manage")
 def readiness():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     user = User.query.get(user_id)
     result = compliance_readiness(user)
     result["software_version"] = user.software_version
@@ -35,7 +35,7 @@ def readiness():
 
 @compliance_bp.route("/audit-integrity", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "auditor")
+@permission_required("compliance")
 def audit_integrity():
     membership = current_membership()
     entries = AuditLog.query.filter_by(
@@ -80,9 +80,9 @@ def audit_integrity():
 
 @compliance_bp.route("/audit-log/export", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "auditor")
+@permission_required("compliance")
 def export_audit_log():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     membership = current_membership()
     date_value = request.args.get("date")
     try:

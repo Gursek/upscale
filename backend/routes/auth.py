@@ -1,4 +1,5 @@
 from flask import Blueprint, request, jsonify
+from sqlalchemy import func, or_
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask_jwt_extended import (
     create_access_token,
@@ -8,7 +9,7 @@ from flask_jwt_extended import (
     get_jwt_identity,
     jwt_required,
 )
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import os
 import random
 import smtplib
@@ -23,12 +24,14 @@ from models.token_blocklist import TokenBlocklist
 from models.user import User
 from services.auth_context import (
     active_memberships_for_user,
+    business_account_for,
     current_membership,
     membership_claims,
     membership_context,
 )
 from services.compliance import add_audit_event, compliance_readiness
-from services.rbac import roles_required
+from services.permissions import effective_permissions
+from services.rbac import permission_required, roles_required
 
 auth_bp = Blueprint("auth", __name__)
 
@@ -76,11 +79,20 @@ def _revoke_token_jti(jti, token_type, user_id):
     ))
 
 
-def _user_to_dict(user, membership=None):
+def _user_to_dict(identity, membership=None):
+    # Identity fields describe the person signed in; business fields come
+    # from the organization's business account (the same row for owners).
+    user = (
+        business_account_for(membership.organization_id) if membership else None
+    ) or identity
     result = {
-        "id": user.id,
-        "email": user.email,
-        "role": membership.role if membership else user.role or "owner",
+        "id": identity.id,
+        "email": identity.email,
+        "username": identity.username,
+        "display_name": identity.actor_label,
+        "must_change_password": bool(identity.must_change_password),
+        "permissions": effective_permissions(membership),
+        "role": membership.role if membership else identity.role or "owner",
         "business_name": user.business_name,
         "registered_name": user.registered_name,
         "business_address": user.business_address,
@@ -243,7 +255,7 @@ def confirm_password_reset():
         entity_type="security",
         entity_id=user.id,
         action="password_reset",
-        actor=user.email,
+        actor=user.actor_label,
         after={"reset": True},
     )
     db.session.commit()
@@ -286,6 +298,7 @@ def register():
         legal_name=user.registered_name,
         tax_identifier=user.tin,
     )
+    organization.account_user_id = user.id
     db.session.add(organization)
     db.session.flush()
     branch = Branch(
@@ -323,7 +336,7 @@ def register():
         entity_type="user",
         entity_id=user.id,
         action="register",
-        actor=user.email,
+        actor=user.actor_label,
         membership=membership,
         after={"email": user.email, "business_name": user.business_name},
     )
@@ -335,7 +348,7 @@ def register():
         entity_type="session",
         entity_id=user.id,
         action="login",
-        actor=user.email,
+        actor=user.actor_label,
         terminal_id=user.machine_identification_number,
         membership=membership,
         after={"result": "success"},
@@ -351,13 +364,25 @@ def register():
 def login():
     data = request.get_json() or {}
 
-    user = User.query.filter_by(email=data.get("email")).populate_existing().first()
+    identifier = (data.get("email") or data.get("username") or "").strip()
+    user = None
+    if identifier:
+        user = (
+            User.query.filter(
+                or_(
+                    func.lower(User.email) == identifier.lower(),
+                    func.lower(User.username) == identifier.lower(),
+                )
+            )
+            .populate_existing()
+            .first()
+        )
     if (
         not user
         or user.status != "active"
         or not check_password_hash(user.password_hash, data.get("password", ""))
     ):
-        return jsonify({"error": "Invalid email or password"}), 401
+        return jsonify({"error": "Invalid username/email or password"}), 401
 
     membership, selection_response = _select_login_membership(user, data)
     if selection_response:
@@ -370,7 +395,7 @@ def login():
         entity_type="session",
         entity_id=user.id,
         action="login",
-        actor=user.email,
+        actor=user.actor_label,
         terminal_id=user.machine_identification_number,
         membership=membership,
         after={"result": "success"},
@@ -380,6 +405,86 @@ def login():
         **tokens,
         "user": _user_to_dict(user, membership)
     }), 200
+
+
+PIN_MAX_ATTEMPTS = 5
+PIN_LOCKOUT = timedelta(minutes=15)
+
+
+@auth_bp.route("/pin-switch", methods=["POST"])
+@jwt_required()
+def pin_switch():
+    """Hand a signed-in terminal to another member of the same organization.
+
+    The requester must already be signed in; the PIN only selects which
+    colleague takes over, so each sale and void is recorded under the right
+    person without typing a full password at the counter. Five wrong PINs
+    lock that member's PIN for 15 minutes.
+    """
+    current = current_membership()
+    data = request.get_json() or {}
+    identifier = (data.get("username") or "").strip().lower()
+    pin = str(data.get("pin") or "")
+    generic_error = ({"error": "Invalid username or PIN"}, 401)
+
+    target_user = None
+    if identifier:
+        target_user = User.query.filter(
+            or_(
+                func.lower(User.username) == identifier,
+                func.lower(User.email) == identifier,
+            )
+        ).first()
+    if not target_user or target_user.status != "active":
+        return jsonify(generic_error[0]), generic_error[1]
+
+    target = (
+        Membership.query
+        .filter_by(
+            user_id=target_user.id,
+            organization_id=current.organization_id,
+            status="active",
+        )
+        .order_by(Membership.id)
+        .first()
+    )
+    if not target or not target.pin_hash:
+        return jsonify(generic_error[0]), generic_error[1]
+
+    now = datetime.now(timezone.utc)
+    locked_until = target.pin_locked_until
+    if locked_until and locked_until.tzinfo is None:
+        locked_until = locked_until.replace(tzinfo=timezone.utc)
+    if locked_until and locked_until > now:
+        return jsonify({
+            "error": "Too many wrong PINs. Try again later or sign in with a password."
+        }), 429
+
+    if not check_password_hash(target.pin_hash, pin):
+        target.pin_failed_attempts = (target.pin_failed_attempts or 0) + 1
+        if target.pin_failed_attempts >= PIN_MAX_ATTEMPTS:
+            target.pin_failed_attempts = 0
+            target.pin_locked_until = now + PIN_LOCKOUT
+        db.session.commit()
+        return jsonify(generic_error[0]), generic_error[1]
+
+    target.pin_failed_attempts = 0
+    target.pin_locked_until = None
+    if target.branch_id is not None and target.branch_id != current.branch_id and current.branch_id is not None:
+        return jsonify({"error": "That person is assigned to a different branch"}), 403
+
+    tokens = _create_tokens(target_user, target)
+    add_audit_event(
+        user_id=target_user.id,
+        entity_type="session",
+        entity_id=target_user.id,
+        action="pin_switch",
+        actor=target_user.actor_label,
+        membership=target,
+        after={"from_membership_id": current.id, "result": "success"},
+    )
+    db.session.commit()
+    return jsonify({**tokens, "user": _user_to_dict(target_user, target)}), 200
 
 
 @auth_bp.route("/refresh", methods=["POST"])
@@ -417,7 +522,7 @@ def logout():
 
 @auth_bp.route("/logout-all", methods=["POST"])
 @jwt_required()
-@roles_required("owner")
+@permission_required("settings.manage")
 def logout_all():
     user_id = int(get_jwt_identity())
     user = User.query.get(user_id)
@@ -427,7 +532,7 @@ def logout_all():
         entity_type="session",
         entity_id=user.id,
         action="logout_all",
-        actor=user.email,
+        actor=user.actor_label,
         terminal_id=user.machine_identification_number,
         after={"tokens_revoked_before": user.tokens_revoked_before},
     )
@@ -439,8 +544,10 @@ def logout_all():
 @jwt_required()
 def complete_onboarding():
     """Called after the 'what do you sell?' popup on first login."""
-    user_id = int(get_jwt_identity())
-    user = User.query.get(user_id)
+    membership = current_membership()
+    if membership.role != "owner":
+        return jsonify({"error": "Insufficient permissions"}), 403
+    user = business_account_for(membership.organization_id)
 
     data = request.get_json() or {}
     user.sells_meat = data.get("sells_meat", False)
@@ -456,7 +563,7 @@ def complete_onboarding():
         entity_type="settings",
         entity_id=user.id,
         action="onboarding",
-        actor=user.email,
+        actor=user.actor_label,
         after={
             "sells_meat": user.sells_meat,
             "sells_fish": user.sells_fish,
@@ -502,12 +609,13 @@ def change_password():
         return jsonify({"error": "New password must be different from the current password"}), 400
 
     user.password_hash = generate_password_hash(new_password)
+    user.must_change_password = False
     add_audit_event(
         user_id=user.id,
         entity_type="security",
         entity_id=user.id,
         action="change_password",
-        actor=user.email,
+        actor=user.actor_label,
         terminal_id=user.machine_identification_number,
         after={"changed": True},
     )
@@ -519,17 +627,17 @@ def change_password():
 @jwt_required()
 def get_current_user():
     user_id = int(get_jwt_identity())
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
     return jsonify(_user_to_dict(user, current_membership())), 200
 
 
 @auth_bp.route("/me", methods=["PUT"])
 @jwt_required()
-@roles_required("owner")
+@permission_required("settings.manage")
 def update_current_user():
-    user_id = int(get_jwt_identity())
-    user = User.query.get(user_id)
+    identity = db.session.get(User, int(get_jwt_identity()))
     membership = current_membership()
+    user = business_account_for(membership.organization_id)
     data = request.get_json() or {}
 
     if "business_name" in data:
@@ -537,7 +645,7 @@ def update_current_user():
             return jsonify({"error": "Business name is required"}), 400
         user.business_name = data["business_name"]
 
-    before = _user_to_dict(user, membership)
+    before = _user_to_dict(identity, membership)
 
     for field in ["business_address", "tin", "vat_status", *COMPLIANCE_FIELDS]:
         if field in data:
@@ -578,17 +686,17 @@ def update_current_user():
         user.sells_retail = sells_retail
         user.sells_veggies = sells_veggies
 
-    after = _user_to_dict(user, membership)
+    after = _user_to_dict(identity, membership)
     add_audit_event(
         user_id=user.id,
         entity_type="settings",
         entity_id=user.id,
         action="update",
-        actor=user.email,
+        actor=identity.actor_label,
         terminal_id=user.machine_identification_number,
         before=before,
         after=after,
     )
     db.session.commit()
 
-    return jsonify(_user_to_dict(user, membership)), 200
+    return jsonify(_user_to_dict(identity, membership)), 200

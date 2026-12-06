@@ -11,10 +11,10 @@ from models.db import db
 from models.invoice import Invoice
 from models.membership import Membership
 from models.terminal import Terminal
-from services.auth_context import current_membership, membership_is_active
+from services.auth_context import current_membership, membership_is_active, acting_user, business_account_id
 from services.business_time import business_today
 from services.compliance import add_audit_event
-from services.rbac import roles_required
+from services.rbac import permission_required, roles_required
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 from services.shift_reconciliation import shift_reconciliation
 
@@ -34,6 +34,58 @@ def _money(value, field_name, *, required=True):
     if amount < 0:
         raise ValueError(f"{field_name} cannot be negative")
     return amount
+
+
+def _drawer_payouts(shift) -> Decimal:
+    """Cash paid out of this shift's drawer: expenses, vale and salaries."""
+    from models.expense import Expense
+    from models.payroll import CashAdvance, PayRun, PayRunLine
+
+    def total(model, amount_column, *extra):
+        value = db.session.query(db.func.coalesce(db.func.sum(amount_column), 0)).filter(
+            model.organization_id == shift.organization_id,
+            model.branch_id == shift.branch_id,
+            model.cashier_shift_id == shift.id,
+            model.paid_from == "drawer",
+            *extra,
+        ).scalar()
+        return Decimal(str(value or 0))
+
+    salaries = db.session.query(db.func.coalesce(db.func.sum(PayRunLine.net_pay), 0)).join(
+        PayRun, PayRun.id == PayRunLine.pay_run_id
+    ).filter(
+        PayRunLine.organization_id == shift.organization_id,
+        PayRunLine.branch_id == shift.branch_id,
+        PayRunLine.cashier_shift_id == shift.id,
+        PayRunLine.paid_from == "drawer",
+        PayRunLine.paid_at.isnot(None),
+        PayRun.status != "voided",
+    ).scalar()
+    return (
+        total(Expense, Expense.amount, Expense.status == "active")
+        + total(CashAdvance, CashAdvance.amount, CashAdvance.status == "active")
+        + Decimal(str(salaries or 0))
+    )
+
+
+def expected_drawer_cash(shift) -> Decimal:
+    """Opening float + active cash sales - drawer payouts, right now."""
+    cash_sales = db.session.query(
+        db.func.coalesce(db.func.sum(Invoice.total_amount), 0)
+    ).filter(
+        Invoice.organization_id == shift.organization_id,
+        Invoice.branch_id == shift.branch_id,
+        Invoice.cashier_shift_id == shift.id,
+        Invoice.payment_mode == "cash",
+        Invoice.status == "active",
+    ).scalar()
+    # Cash paid out of the drawer for deliveries/expenses leaves the drawer,
+    # so it reduces what the cashier must hand over. Sales totals are unchanged.
+    return (
+        Decimal(str(shift.opening_cash or 0))
+        + Decimal(str(cash_sales or 0))
+        - _drawer_payouts(shift)
+    )
 
 
 def _shift_to_dict(shift, *, include_adjustments=False):
@@ -60,6 +112,7 @@ def _shift_to_dict(shift, *, include_adjustments=False):
             float(shift.cash_variance) if shift.cash_variance is not None else None
         ),
         "notes": shift.notes,
+        "drawer_payouts": float(_drawer_payouts(shift)),
     }
     result["reconciliation"] = shift_reconciliation(
         shift, include_adjustments=include_adjustments
@@ -95,7 +148,7 @@ def _eligible_cashier(membership_id, organization_id, branch_id):
 
 @cashier_shifts_bp.route("/", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("pos", "shifts", "reports")
 def list_shifts():
     membership = current_membership()
     try:
@@ -118,7 +171,7 @@ def list_shifts():
 
 @cashier_shifts_bp.route("/<int:shift_id>", methods=["GET"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier", "auditor")
+@permission_required("pos", "shifts", "reports")
 def get_shift(shift_id):
     membership = current_membership()
     try:
@@ -136,9 +189,9 @@ def get_shift(shift_id):
 
 @cashier_shifts_bp.route("/open", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager", "cashier")
+@permission_required("pos")
 def open_shift():
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     actor = current_membership()
     data = request.get_json(silent=True) or {}
     try:
@@ -212,9 +265,9 @@ def open_shift():
 
 @cashier_shifts_bp.route("/<int:shift_id>/close", methods=["POST"])
 @jwt_required()
-@roles_required("owner", "manager")
+@permission_required("shifts")
 def close_shift(shift_id):
-    user_id = int(get_jwt_identity())
+    user_id = business_account_id()
     actor = current_membership()
     data = request.get_json(silent=True) or {}
     try:
@@ -231,16 +284,7 @@ def close_shift(shift_id):
     if shift.status != "open":
         return jsonify({"error": "Cashier shift is already closed"}), 409
 
-    cash_sales = db.session.query(
-        db.func.coalesce(db.func.sum(Invoice.total_amount), 0)
-    ).filter(
-        Invoice.organization_id == shift.organization_id,
-        Invoice.branch_id == shift.branch_id,
-        Invoice.cashier_shift_id == shift.id,
-        Invoice.payment_mode == "cash",
-        Invoice.status == "active",
-    ).scalar()
-    expected_cash = Decimal(str(shift.opening_cash or 0)) + Decimal(str(cash_sales or 0))
+    expected_cash = expected_drawer_cash(shift)
     before = _shift_to_dict(shift)
     shift.expected_cash = expected_cash
     shift.counted_cash = counted_cash

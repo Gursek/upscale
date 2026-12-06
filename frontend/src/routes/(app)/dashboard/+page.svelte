@@ -5,6 +5,8 @@
     import { apiJson, revokeCurrentSession } from "$lib/api";
     import { Button } from "$lib/components/ui/button";
     import ProductTour from "$lib/components/ProductTour.svelte";
+    import IntegrityStatus from "$lib/components/IntegrityStatus.svelte";
+    import { can } from "$lib/permissions";
     import * as Dialog from "$lib/components/ui/dialog";
     import {
         AlertTriangle, Beef, Carrot, Check, CloudOff, FileBarChart, Fish, LayoutDashboard,
@@ -201,6 +203,7 @@
                 <Loader2 class="size-6 animate-spin text-muted-foreground" />
             </div>
         {:else if dashboard}
+            {#if can(user, "compliance", "reports")}<IntegrityStatus />{/if}
             <section data-tour="dashboard-summary" class="grid grid-cols-2 lg:grid-cols-4 gap-3" aria-label="Today's summary">
                 <div class="bg-background rounded-xl border p-4">
                     <PhilippinePeso class="size-5 text-primary mb-3" />

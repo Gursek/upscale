@@ -18,3 +18,4 @@ from models.ejournal import EJournalEntry, SavedJournal, XReading, ZReading
 from models.audit_log import AuditLog
 from models.scale_reading import ScaleReading
 from models.sales_document import VoidDocument, ReturnDocument, ReturnLine
+from models.integrity_check import IntegrityCheckRun

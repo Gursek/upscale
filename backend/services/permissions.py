@@ -21,6 +21,7 @@ MODULES = {
     "products": "Create and edit products and prices",
     "suppliers": "Supplier records",
     "expenses": "Record deliveries and other expenses, attach receipts",
+    "payroll": "Employees, pay runs, payslips and vale (sees everyone's pay)",
     "reports": "X/Z history, BIR exports, e-journal, discount books",
     "shifts": "Review and close any cashier's shift",
     "compliance": "Activity log export",

@@ -37,19 +37,35 @@ def _money(value, field_name, *, required=True):
 
 
 def _drawer_payouts(shift) -> Decimal:
-    """Active expenses paid in cash from this shift's drawer."""
+    """Cash paid out of this shift's drawer: expenses, vale and salaries."""
     from models.expense import Expense
+    from models.payroll import CashAdvance, PayRun, PayRunLine
 
-    total = db.session.query(
-        db.func.coalesce(db.func.sum(Expense.amount), 0)
+    def total(model, amount_column, *extra):
+        value = db.session.query(db.func.coalesce(db.func.sum(amount_column), 0)).filter(
+            model.organization_id == shift.organization_id,
+            model.branch_id == shift.branch_id,
+            model.cashier_shift_id == shift.id,
+            model.paid_from == "drawer",
+            *extra,
+        ).scalar()
+        return Decimal(str(value or 0))
+
+    salaries = db.session.query(db.func.coalesce(db.func.sum(PayRunLine.net_pay), 0)).join(
+        PayRun, PayRun.id == PayRunLine.pay_run_id
     ).filter(
-        Expense.organization_id == shift.organization_id,
-        Expense.branch_id == shift.branch_id,
-        Expense.cashier_shift_id == shift.id,
-        Expense.paid_from == "drawer",
-        Expense.status == "active",
+        PayRunLine.organization_id == shift.organization_id,
+        PayRunLine.branch_id == shift.branch_id,
+        PayRunLine.cashier_shift_id == shift.id,
+        PayRunLine.paid_from == "drawer",
+        PayRunLine.paid_at.isnot(None),
+        PayRun.status != "voided",
     ).scalar()
-    return Decimal(str(total or 0))
+    return (
+        total(Expense, Expense.amount, Expense.status == "active")
+        + total(CashAdvance, CashAdvance.amount, CashAdvance.status == "active")
+        + Decimal(str(salaries or 0))
+    )
 
 
 def expected_drawer_cash(shift) -> Decimal:

@@ -1,8 +1,8 @@
-"""Offline sales that arrived after their shift or terminal day had closed.
+"""Offline sales the normal sync refused for good: the managers' inbox.
 
-A device whose queued sale is refused with CASHIER_SHIFT_CLOSED or
-TERMINAL_DAY_CLOSED hands it over here instead of keeping it stuck locally.
-Managers then record it late (the invoice is issued now and the original
+A device whose queued sale is refused with CASHIER_SHIFT_CLOSED,
+TERMINAL_DAY_CLOSED or SALE_REFUSED hands it over here instead of keeping it
+stuck locally. Managers then record it (the invoice is issued now; a closed
 shift's drawer is reconciled) or discard it with a reason.
 """
 
@@ -23,8 +23,10 @@ from models.terminal import Terminal
 from models.user import User
 from routes.invoices import (
     InvoiceIssueError,
+    SaleShiftContextError,
     _invoice_to_dict,
     _issue_invoice,
+    _sale_shift_context,
     _submission_error,
 )
 from services.auth_context import acting_user, business_account_id, current_membership
@@ -38,7 +40,39 @@ from services.tenant_scope import TenantScopeError, resolve_branch_id
 
 late_sales_bp = Blueprint("late_sales", __name__)
 
-REFUSALS = ("CASHIER_SHIFT_CLOSED", "TERMINAL_DAY_CLOSED")
+REFUSALS = ("CASHIER_SHIFT_CLOSED", "TERMINAL_DAY_CLOSED", "SALE_REFUSED")
+
+
+def _reproduce_refusal(*, user, membership, branch_id, submission, data):
+    """Try the sale for real inside a savepoint that is always rolled back.
+
+    Returns the server's own reason if it is refused, or None if it would go
+    through. The device's account of why it failed is never trusted.
+    """
+    savepoint = db.session.begin_nested()
+    try:
+        terminal_id, shift_id = _sale_shift_context(
+            membership, branch_id, submission["terminal_id"], submission["cashier_shift_id"],
+        )
+        _issue_invoice(
+            user=user,
+            organization_id=membership.organization_id,
+            branch_id=branch_id,
+            terminal_id=terminal_id,
+            cashier_shift_id=shift_id,
+            submission=submission,
+            data=data,
+            created_by_membership_id=membership.id,
+            cashier_label=acting_user().actor_label,
+        )
+    except (InvoiceIssueError, SaleShiftContextError) as exc:
+        savepoint.rollback()
+        return str(exc)
+    except IntegrityError:
+        savepoint.rollback()
+        return None
+    savepoint.rollback()
+    return None
 
 
 def _iso(value):
@@ -81,6 +115,7 @@ def _late_sale_to_dict(late: LateSale, terminals=None, products=None) -> dict:
         "id": late.id,
         "status": late.status,
         "refusal_code": late.refusal_code,
+        "refusal_detail": late.refusal_detail,
         "branch_id": late.branch_id,
         "terminal_id": late.terminal_id,
         "terminal_code": terminal.code if terminal else None,
@@ -150,7 +185,9 @@ def submit_late_sale():
     if shift is None:
         return _submission_error("Cashier shift not found", 404, "CASHIER_SHIFT_NOT_FOUND")
 
-    user = db.session.get(User, business_account_id())
+    # Locked like checkout, which the refusal check below runs.
+    user = User.query.filter_by(id=business_account_id()).with_for_update().first()
+    refusal_detail = None
     if shift.status != "open":
         refusal = "CASHIER_SHIFT_CLOSED"
     elif closing_z_reading(
@@ -159,10 +196,16 @@ def submit_late_sale():
     ):
         refusal = "TERMINAL_DAY_CLOSED"
     else:
-        return _submission_error(
-            "This sale's shift and terminal are still open; it can sync normally.",
-            409, "SALE_CAN_SYNC",
+        refusal_detail = _reproduce_refusal(
+            user=user, membership=membership, branch_id=branch_id,
+            submission=submission, data=data,
         )
+        if refusal_detail is None:
+            return _submission_error(
+                "This sale's shift and terminal are still open; it can sync normally.",
+                409, "SALE_CAN_SYNC",
+            )
+        refusal = "SALE_REFUSED"
 
     late = LateSale(
         organization_id=membership.organization_id,
@@ -175,6 +218,7 @@ def submit_late_sale():
         request_fingerprint=submission["request_fingerprint"],
         payload_json=json.dumps(data),
         refusal_code=refusal,
+        refusal_detail=refusal_detail,
         status="pending",
     )
     db.session.add(late)
@@ -200,6 +244,7 @@ def submit_late_sale():
             "cashier_shift_id": shift.id,
             "terminal_id": shift.terminal_id,
             "refusal_code": refusal,
+            "refusal_detail": refusal_detail,
             "rung_up_at": _iso(late.client_captured_at),
         },
     )
@@ -297,7 +342,9 @@ def record_late_sale(late_id):
     if failure:
         return failure
     shift = db.session.get(CashierShift, late.cashier_shift_id)
-    if shift.status == "open":
+    # A refused sale whose shift is still open simply joins that shift; one
+    # that arrived after its shift closed waits for the final drawer count.
+    if shift.status == "open" and late.refusal_code != "SALE_REFUSED":
         return _submission_error(
             f"Shift #{shift.id} is still open. Close it first so its drawer count is final, "
             "then record this sale.",
@@ -309,8 +356,19 @@ def record_late_sale(late_id):
         return failure
 
     payload = json.loads(late.payload_json)
-    submission = normalize_invoice_submission(payload)
+    try:
+        submission = normalize_invoice_submission(payload)
+    except InvoiceSubmissionError as exc:
+        return _submission_error(str(exc), 400, exc.code)
     on_original_terminal = terminal.id == late.terminal_id
+    if shift.status == "open" and not on_original_terminal:
+        # The cash is in that shift's drawer: only an invoice on its own
+        # terminal and shift is counted when the drawer closes.
+        return _submission_error(
+            f"Shift #{shift.id} is still open. Record this sale on its own terminal, "
+            "or close the shift first.",
+            409, "ORIGINAL_SHIFT_OPEN",
+        )
     original_terminal = db.session.get(Terminal, late.terminal_id)
     approver = acting_user().actor_label
     late_entry = {
@@ -346,9 +404,10 @@ def record_late_sale(late_id):
         )
 
     now = datetime.now(timezone.utc)
-    append_late_sale_adjustment(
-        invoice=invoice, shift=shift, membership=membership, late_sale=late, occurred_at=now,
-    )
+    if shift.status != "open":
+        append_late_sale_adjustment(
+            invoice=invoice, shift=shift, membership=membership, late_sale=late, occurred_at=now,
+        )
     late.status = "recorded"
     late.invoice_id = invoice.id
     late.resolved_at = now

@@ -3,6 +3,7 @@
     import { Button } from "$lib/components/ui/button";
     import { auth } from "$lib/stores/auth";
     import { canOpen } from "$lib/permissions";
+    import NotificationBell from "$lib/components/NotificationBell.svelte";
     import {
         Clock3, FileBarChart, HandCoins, LayoutDashboard, Package, ReceiptText, Settings,
         ShoppingCart, Truck, UserCog, UserRound, Wallet,
@@ -44,4 +45,5 @@
             <Icon class="size-4" />
         </Button>
     {/each}
+    <NotificationBell />
 </nav>

@@ -148,6 +148,22 @@ def _canonical_items(data: dict) -> list[dict]:
     ]
 
 
+def check_invoice_details(data: dict) -> None:
+    """Checks on the sale's content, apart from its identity.
+
+    Kept out of normalize_invoice_submission so a sale that fails them can
+    still be identified and handed to managers instead of staying stuck.
+    """
+    for field, label, code in (
+        ("buyer_tin", "Buyer TIN", "BUYER_TIN_INVALID"),
+        ("discount_beneficiary_tin", "Discount beneficiary TIN", "DISCOUNT_BENEFICIARY_TIN_INVALID"),
+    ):
+        try:
+            normalize_tin(data.get(field), allow_branch=True, label=label)
+        except TaxIdError as exc:
+            raise InvoiceSubmissionError(str(exc), code) from exc
+
+
 def normalize_invoice_submission(data: dict) -> dict:
     """Validate client identity fields and produce stable replay semantics."""
     if not isinstance(data, dict):
@@ -162,14 +178,6 @@ def normalize_invoice_submission(data: dict) -> dict:
     terminal_id = _required_integer(data, "terminal_id")
     cashier_shift_id = _required_integer(data, "cashier_shift_id")
     items = _canonical_items(data)
-    for field, label, code in (
-        ("buyer_tin", "Buyer TIN", "BUYER_TIN_INVALID"),
-        ("discount_beneficiary_tin", "Discount beneficiary TIN", "DISCOUNT_BENEFICIARY_TIN_INVALID"),
-    ):
-        try:
-            normalize_tin(data.get(field), allow_branch=True, label=label)
-        except TaxIdError as exc:
-            raise InvoiceSubmissionError(str(exc), code) from exc
 
     # The fingerprint keeps fields as sent, so a retry of an already queued
     # sale matches whatever formatting the device used.

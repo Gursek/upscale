@@ -86,17 +86,27 @@ test("sync responses have distinct confirmed, recovered, review, and retry state
 });
 
 
-test("closed-shift and closed-day refusals are handed to managers", () => {
+test("closed-shift, closed-day and refused sales are handed to managers", () => {
     assert.equal(shouldHandOver(409, { code: "CASHIER_SHIFT_CLOSED" }), true);
     assert.equal(shouldHandOver(409, { code: "TERMINAL_DAY_CLOSED" }), true);
     assert.equal(shouldHandOver(409, { code: "IDENTITY_CONFLICT" }), false);
     assert.equal(shouldHandOver(400, { code: "CASHIER_SHIFT_CLOSED" }), false);
+    assert.equal(shouldHandOver(400, { code: "SALE_REFUSED" }), true);
+    assert.equal(shouldHandOver(404, { code: "SALE_REFUSED" }), true);
+    assert.equal(shouldHandOver(400, { code: "BUYER_TIN_INVALID" }), true);
+    assert.equal(shouldHandOver(403, { code: "SALE_REFUSED" }), false);
+    assert.equal(shouldHandOver(400, { code: "CASHIER_SHIFT_ID_REQUIRED" }), false);
     assert.equal(
         awaitingHandOver({ status: "needs_manager_review", lastErrorCode: "CASHIER_SHIFT_CLOSED" }),
         true
     );
+    // Refused before refusals carried a code: offered once more; the server decides.
     assert.equal(
         awaitingHandOver({ status: "needs_manager_review", lastErrorCode: "HTTP_400" }),
+        true
+    );
+    assert.equal(
+        awaitingHandOver({ status: "needs_manager_review", lastErrorCode: "CASHIER_SHIFT_NOT_FOUND" }),
         false
     );
     assert.equal(

@@ -127,7 +127,17 @@ direct/session URLs, missing allowlists, mismatches, and the port guard.
 
 ## UX-001 — Actively notify managers about permanent queue failures
 
-- **Status:** Open — follow-up
+- **Status:** Completed 2026-12-06 — on-screen only, by decision (no email or push)
+- **Resolution:** The server's late-sales table is the managers' inbox. A
+  device now hands over every permanently refused sale, not only closed-shift
+  and closed-day ones: refusals the server reproduces itself (stock ran out,
+  product removed, malformed TIN) are stored as `SALE_REFUSED` with the
+  server's own message (`refusal_detail`, migration `d7f9b1c3e5a8`). Managers
+  see them on the dashboard, in Cashier Shifts, and in the notifications bell
+  in the navigation bar, from any device, and record or discard each one.
+  Still device-only: a sale whose cashier lost access or whose shift does
+  not belong to them (the server refuses the hand-over); the bell shows these
+  on that device.
 - **Reason:** The current implementation can persist a local "needs sync
   attention" state, but there is no server-side manager inbox, push
   notification, email, or other active escalation channel.

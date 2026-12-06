@@ -8,6 +8,7 @@
     import { apiJson, apiFetch, API_BASE, OfflineInvoiceQueuedError, currentSessionContext, revokeCurrentSession } from "$lib/api";
     import { isNetworkFailure, readSnapshot, saveSnapshot } from "$lib/device-snapshot";
     import { tinError } from "$lib/tax-ids";
+    import NotificationBell from "$lib/components/NotificationBell.svelte";
     import { goto } from "$app/navigation";
     import { Button } from "$lib/components/ui/button";
     import { Badge } from "$lib/components/ui/badge";
@@ -772,6 +773,7 @@
                     <span>{queueStatusLabel}</span>
                 </div>
             {/if}
+            <NotificationBell />
             {#if canOpen($auth, "/shifts")}
             <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Cashier shifts" onclick={() => goto("/shifts")}>
                 <Clock3 class="size-4" />

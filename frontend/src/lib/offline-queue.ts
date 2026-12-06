@@ -305,7 +305,9 @@ async function handOverLateSale(
 				? `This sale was already recorded as invoice ${recorded.display_invoice_number ?? recorded.invoice_number}.`
 				: refusal.code === "TERMINAL_DAY_CLOSED"
 					? "A sale rung up offline arrived after this terminal's Z-Reading. It was sent to managers to record late."
-					: "A sale rung up offline arrived after its shift closed. It was sent to managers to record late.",
+					: refusal.code === "CASHIER_SHIFT_CLOSED"
+						? "A sale rung up offline arrived after its shift closed. It was sent to managers to record late."
+						: `The server couldn't accept a sale rung up offline (${refusal.message}). It was sent to managers to review.`,
 			errorCode: refusal.code,
 			invoice: recorded,
 		});

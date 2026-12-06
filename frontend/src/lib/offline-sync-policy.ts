@@ -21,21 +21,29 @@ export function classifySyncResponse(
 }
 
 /**
- * Refusals that mean the sale can never sync normally: its shift has closed,
- * or its terminal's day was closed by a Z-Reading. The device hands such a
- * sale to the server (POST /late-sales/) for a manager to record or discard,
- * instead of keeping it stuck in local storage.
+ * Refusals that mean the sale can never sync normally. The device hands such
+ * a sale to the server's managers' inbox (POST /late-sales/), where a manager
+ * records or discards it, instead of keeping it stuck in local storage. The
+ * server re-checks every hand-over itself; it never takes the device's word.
  */
-export const HANDOVER_CODES = ["CASHIER_SHIFT_CLOSED", "TERMINAL_DAY_CLOSED"] as const;
+const CLOSURE_CODES = ["CASHIER_SHIFT_CLOSED", "TERMINAL_DAY_CLOSED"];
+/** The server refused the sale itself: stock ran out, product removed, bad TIN... */
+const REFUSED_CODES = ["SALE_REFUSED", "BUYER_TIN_INVALID", "DISCOUNT_BENEFICIARY_TIN_INVALID"];
+export const HANDOVER_CODES = [...CLOSURE_CODES, ...REFUSED_CODES] as const;
+/** How such refusals were recorded on devices before they carried a code. */
+const UNCODED_REFUSALS = ["HTTP_400", "HTTP_404"];
 
 export function shouldHandOver(status: number, data: Record<string, any>): boolean {
-    return status === 409 && HANDOVER_CODES.includes(data?.code);
+    const code = data?.code;
+    if (CLOSURE_CODES.includes(code)) return status === 409;
+    return (status === 400 || status === 404) && REFUSED_CODES.includes(code);
 }
 
 /** A sale stuck before hand-over existed, or whose hand-over failed: try again. */
 export function awaitingHandOver(queued: { status?: string; lastErrorCode?: string | null }) {
+    const code = queued.lastErrorCode ?? "";
     return queued.status === "needs_manager_review" &&
-        HANDOVER_CODES.includes(queued.lastErrorCode as any);
+        ((HANDOVER_CODES as readonly string[]).includes(code) || UNCODED_REFUSALS.includes(code));
 }
 
 type ShiftQueued = { cashierShiftId?: number | null; status?: string };

@@ -6,6 +6,7 @@
     import { Button } from "$lib/components/ui/button";
     import ProductTour from "$lib/components/ProductTour.svelte";
     import IntegrityStatus from "$lib/components/IntegrityStatus.svelte";
+    import NotificationBell from "$lib/components/NotificationBell.svelte";
     import { can } from "$lib/permissions";
     import * as Dialog from "$lib/components/ui/dialog";
     import {
@@ -187,6 +188,7 @@
             <div class="flex items-center gap-1 text-xs {online ? 'text-green-700' : 'text-destructive'}" role="status">
                 {#if online}<Wifi class="size-3.5" /> Online{:else}<CloudOff class="size-3.5" /> Offline{/if}
             </div>
+            <NotificationBell />
             <Button variant="ghost" size="icon" class="hover:bg-primary! hover:text-primary-foreground!" aria-label="Refresh dashboard" onclick={loadDashboard}>
                 <RefreshCw class="size-4" />
             </Button>
@@ -212,8 +214,8 @@
             {#if can(user, "compliance", "reports")}<IntegrityStatus />{/if}
             {#if lateSaleCount > 0}
                 <button class="w-full rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left text-sm text-amber-900 hover:bg-amber-500/15" onclick={() => goto("/shifts")}>
-                    <span class="font-medium">{lateSaleCount} offline {lateSaleCount === 1 ? "sale arrived" : "sales arrived"} after the shift closed.</span>
-                    Open Cashier Shifts to record {lateSaleCount === 1 ? "it" : "them"} →
+                    <span class="font-medium">{lateSaleCount} offline {lateSaleCount === 1 ? "sale needs" : "sales need"} a manager.</span>
+                    Open Cashier Shifts to record or discard {lateSaleCount === 1 ? "it" : "them"} →
                 </button>
             {/if}
             <section data-tour="dashboard-summary" class="grid grid-cols-2 lg:grid-cols-4 gap-3" aria-label="Today's summary">

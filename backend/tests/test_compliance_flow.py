@@ -108,6 +108,7 @@ def test_cash_sale_reprint_z_lock_and_audit_chain():
         "accredited_supplier_name": "UpScale Developer",
         "accredited_supplier_address": "Manila, Philippines",
         "accredited_supplier_tin": "987-654-321",
+        "accredited_supplier_branch_code": "00000",
         "software_version": "1.0.0",
         "business_day_cutoff": "00:00",
     }), 200)
@@ -186,6 +187,7 @@ def test_senior_citizen_discount_computes_server_side_for_vatable_invoice():
         "cash_tendered": "100.00",
         "discount_type": "senior_citizen",
         "discount_id_no": "SC-12345",
+        "discount_beneficiary_name": "Juan Dela Cruz",
     })), 201)
     assert invoice["subtotal"] == 112.0
     assert invoice["vatable_sales"] == 100.0
@@ -202,6 +204,7 @@ def test_pwd_discount_matches_senior_citizen_discount():
         "cash_tendered": "100.00",
         "discount_type": "pwd",
         "discount_id_no": "PWD-12345",
+        "discount_beneficiary_name": "Juan Dela Cruz",
     })), 201)
     assert invoice["discount_amount"] == 20.0
     assert invoice["vat_deduction"] == 12.0
@@ -215,6 +218,7 @@ def test_client_sent_discount_amount_is_ignored():
         "cash_tendered": "100.00",
         "discount_type": "senior_citizen",
         "discount_id_no": "SC-99999",
+        "discount_beneficiary_name": "Juan Dela Cruz",
         "discount_amount": "999.00",
     })), 201)
     assert invoice["discount_amount"] == 20.0

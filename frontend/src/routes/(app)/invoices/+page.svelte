@@ -585,7 +585,7 @@
                     {/if}
                     {#if selectedInvoice.discount_amount > 0}
                         <div class="flex justify-between text-muted-foreground">
-                            <span>Discount ({selectedInvoice.discount_type?.toUpperCase()})</span>
+                            <span>Discount ({selectedInvoice.discount_label ?? selectedInvoice.discount_type?.toUpperCase()})</span>
                             <span>-₱{Number(selectedInvoice.discount_amount).toFixed(2)}</span>
                         </div>
                     {/if}

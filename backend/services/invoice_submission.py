@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from services.compliance import canonical_json
+from services.tax_ids import TaxIdError, normalize_tin
 
 
 class InvoiceSubmissionError(ValueError):
@@ -161,7 +162,17 @@ def normalize_invoice_submission(data: dict) -> dict:
     terminal_id = _required_integer(data, "terminal_id")
     cashier_shift_id = _required_integer(data, "cashier_shift_id")
     items = _canonical_items(data)
+    for field, label, code in (
+        ("buyer_tin", "Buyer TIN", "BUYER_TIN_INVALID"),
+        ("discount_beneficiary_tin", "Discount beneficiary TIN", "DISCOUNT_BENEFICIARY_TIN_INVALID"),
+    ):
+        try:
+            normalize_tin(data.get(field), allow_branch=True, label=label)
+        except TaxIdError as exc:
+            raise InvoiceSubmissionError(str(exc), code) from exc
 
+    # The fingerprint keeps fields as sent, so a retry of an already queued
+    # sale matches whatever formatting the device used.
     fingerprint_payload = {
         "branch_id": branch_id,
         "terminal_id": terminal_id,

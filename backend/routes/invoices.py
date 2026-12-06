@@ -39,7 +39,8 @@ from services.business_time import (
     utc_now_naive,
 )
 from services.compliance import add_audit_event, canonical_json, seller_snapshot
-from services.discounts import compute_statutory_discount
+from services.discounts import compute_statutory_discount, statutory_discount_label
+from services.tax_ids import TaxIdError, normalize_tin
 from services.rbac import permission_required, roles_required
 from services.auth_context import current_membership, acting_user, business_account_id
 from services.tenant_scope import TenantScopeError, resolve_branch_id
@@ -189,6 +190,7 @@ def _invoice_to_dict(inv: Invoice) -> dict:
         "discount_id_no": inv.discount_id_no,
         "discount_beneficiary_name": inv.discount_beneficiary_name,
         "discount_beneficiary_tin": inv.discount_beneficiary_tin,
+        "discount_label": statutory_discount_label(inv.discount_type),
         "discount_amount": float(inv.discount_amount),
         "vat_deduction": float(inv.vat_deduction or 0),
         "status": inv.status,
@@ -242,6 +244,13 @@ class InvoiceIssueError(ValueError):
         self.status_code = status_code
 
 
+def _checkout_tin(data, field, label):
+    try:
+        return normalize_tin(data.get(field), allow_branch=True, label=label)
+    except TaxIdError as exc:
+        raise InvoiceIssueError(str(exc), 400) from exc
+
+
 def _issue_invoice(
     *, user, organization_id, branch_id, terminal_id, cashier_shift_id,
     submission, data, created_by_membership_id, cashier_label, late_entry=None,
@@ -254,6 +263,8 @@ def _issue_invoice(
     """
     user_id = user.id
     cart = submission["items"]
+    buyer_tin = _checkout_tin(data, "buyer_tin", "Buyer TIN")
+    beneficiary_tin = _checkout_tin(data, "discount_beneficiary_tin", "Discount beneficiary TIN")
 
     # --- Step 1: validate stock + resolve line items ---
     quantities_by_product = {}
@@ -333,6 +344,8 @@ def _issue_invoice(
     if discount["discount_type"]:
         if not (data.get("discount_id_no") or "").strip():
             raise InvoiceIssueError("Discount beneficiary ID number is required", 400)
+        if not (data.get("discount_beneficiary_name") or "").strip():
+            raise InvoiceIssueError("Discount beneficiary name is required", 400)
 
     discount_amount = discount["discount_amount"]
     vat_deduction = discount["vat_deduction"]
@@ -379,7 +392,7 @@ def _issue_invoice(
         change_amount=change_amount,
         buyer_name=(data.get("buyer_name") or "").strip() or None,
         buyer_address=(data.get("buyer_address") or "").strip() or None,
-        buyer_tin=(data.get("buyer_tin") or "").strip() or None,
+        buyer_tin=buyer_tin,
         buyer_business_style=(data.get("buyer_business_style") or "").strip() or None,
         seller_snapshot_json=canonical_json(seller_snapshot(user, terminal)),
         vatable_sales=totals["vatable_sales"],
@@ -393,7 +406,7 @@ def _issue_invoice(
         discount_type=discount["discount_type"],
         discount_id_no=(data.get("discount_id_no") or "").strip() or None,
         discount_beneficiary_name=(data.get("discount_beneficiary_name") or "").strip() or None,
-        discount_beneficiary_tin=(data.get("discount_beneficiary_tin") or "").strip() or None,
+        discount_beneficiary_tin=beneficiary_tin,
         discount_amount=discount_amount,
         vat_deduction=vat_deduction,
         status="active",
@@ -964,6 +977,27 @@ def void_invoice(invoice_id):
     }), 200
 
 
+def _receipt_tax_lines(data: dict, vat_status: str | None) -> list[tuple[str, float]]:
+    """Tax breakdown lines for the printed invoice.
+
+    A VAT-registered seller always shows its VAT lines; a non-VAT seller
+    shows SSPT instead and prints VAT lines only if an amount is ever there,
+    rather than a column of zeros that suggests it charges VAT.
+    """
+    is_vat = vat_status == "vat"
+    lines = [
+        ("VATable Sales", data["vatable_sales"], is_vat),
+        ("VAT-Exempt Sales", data["vat_exempt_sales"], True),
+        ("Zero-Rated Sales", data["zero_rated_sales"], is_vat),
+        ("VAT Amount", data["vat_amount"], is_vat),
+        ("SSPT Sales", data["sspt_sales"], not is_vat),
+    ]
+    if data["discount_amount"]:
+        lines.append((f"Discount ({data['discount_label']})", data["discount_amount"], True))
+    lines.append(("VAT Deduction", data["vat_deduction"], is_vat and bool(data["discount_amount"])))
+    return [(label, amount) for label, amount, always in lines if always or amount]
+
+
 def _invoice_html(invoice: Invoice, reprint: bool) -> str:
     data = _invoice_to_dict(invoice)
     seller = data["seller"]
@@ -984,23 +1018,33 @@ def _invoice_html(invoice: Invoice, reprint: bool) -> str:
         else ""
     )
     buyer = ""
-    if invoice.buyer_name or invoice.buyer_tin:
+    if invoice.buyer_name or invoice.buyer_tin or invoice.buyer_business_style:
         buyer = (
             "<section><strong>BUYER</strong><br>"
             f"{escape(invoice.buyer_name or '')}<br>"
             f"TIN: {escape(invoice.buyer_tin or '')}<br>"
+            f"Business style: {escape(invoice.buyer_business_style or '')}<br>"
             f"{escape(invoice.buyer_address or '')}</section>"
         )
     discount_section = ""
     if invoice.discount_amount and invoice.discount_amount > 0:
         discount_section = (
             "<section><strong>STATUTORY DISCOUNT</strong><br>"
-            f"Type: {escape((invoice.discount_type or '').replace('_', ' ').upper())}<br>"
+            f"Type: {escape((invoice.discount_type or '').replace('_', ' ').upper())}"
+            f" ({escape(data['discount_label'] or '')})<br>"
             f"Beneficiary: {escape(invoice.discount_beneficiary_name or '')}<br>"
             f"TIN: {escape(invoice.discount_beneficiary_tin or '')}<br>"
             f"ID No.: {escape(invoice.discount_id_no or '')}<br><br>"
             "Signature: ______________________________</section>"
         )
+    totals_rows = "".join(
+        f"<div><span>{escape(label)}</span><span>PHP {amount:,.2f}</span></div>"
+        for label, amount in _receipt_tax_lines(data, seller.get("vat_status"))
+    )
+    supplier_branch = seller.get("accredited_supplier_branch_code")
+    supplier_tin = escape(seller.get("accredited_supplier_tin") or "")
+    if supplier_tin and supplier_branch:
+        supplier_tin = f"{supplier_tin}-{escape(supplier_branch)}"
     terminal_line = (
         f"<p>Terminal: {escape(seller['terminal_code'])}</p>"
         if seller.get("terminal_code") else ""
@@ -1028,13 +1072,7 @@ section{{margin:8px 0}} @media print{{button{{display:none}}}}
 <table><thead><tr><th>Description</th><th>Qty</th><th>Unit</th><th>Amount</th></tr></thead>
 <tbody>{item_rows}</tbody></table>
 <div class="totals">
-<div><span>VATable Sales</span><span>PHP {data['vatable_sales']:,.2f}</span></div>
-<div><span>VAT-Exempt Sales</span><span>PHP {data['vat_exempt_sales']:,.2f}</span></div>
-<div><span>Zero-Rated Sales</span><span>PHP {data['zero_rated_sales']:,.2f}</span></div>
-<div><span>VAT Amount</span><span>PHP {data['vat_amount']:,.2f}</span></div>
-<div><span>SSPT Sales</span><span>PHP {data['sspt_sales']:,.2f}</span></div>
-<div><span>Discount</span><span>PHP {data['discount_amount']:,.2f}</span></div>
-<div><span>VAT Deduction</span><span>PHP {data['vat_deduction']:,.2f}</span></div>
+{totals_rows}
 <div class="grand"><span>TOTAL</span><span>PHP {data['total_amount']:,.2f}</span></div>
 <div><span>Cash</span><span>PHP {data['cash_tendered']:,.2f}</span></div>
 <div><span>Change</span><span>PHP {data['change_amount']:,.2f}</span></div>
@@ -1046,7 +1084,7 @@ section{{margin:8px 0}} @media print{{button{{display:none}}}}
 <p>PTU issued: {escape(str(seller.get('ptu_date_issued') or ''))}</p>
 <p>Supplier: {escape(seller.get('accredited_supplier_name') or '')}</p>
 <p>{escape(seller.get('accredited_supplier_address') or '')}</p>
-<p>Supplier TIN: {escape(seller.get('accredited_supplier_tin') or '')}</p>
+<p>Supplier TIN: {supplier_tin}</p>
 <p>Software version: {escape(seller.get('software_version') or '')}</p>
 <button onclick="window.print()">Print</button></footer></body></html>"""
 

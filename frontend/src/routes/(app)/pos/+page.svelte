@@ -7,6 +7,7 @@
     import { cart, cartSummary } from "$lib/stores/cart";
     import { apiJson, apiFetch, API_BASE, OfflineInvoiceQueuedError, currentSessionContext, revokeCurrentSession } from "$lib/api";
     import { isNetworkFailure, readSnapshot, saveSnapshot } from "$lib/device-snapshot";
+    import { tinError } from "$lib/tax-ids";
     import { goto } from "$app/navigation";
     import { Button } from "$lib/components/ui/button";
     import { Badge } from "$lib/components/ui/badge";
@@ -73,6 +74,8 @@
     let discountError = $state("");
     let discountDraftType = $state("");
     let discountDraftIdNo = $state("");
+    let discountDraftName = $state("");
+    let discountDraftTin = $state("");
     let lastInvoice = $state<any>(null);
     let lastCompletedInvoice = $state<any>(null);
     let receiptHtml = $state("");
@@ -85,6 +88,8 @@
     let buyerBusinessStyle = $state("");
     let discountType = $state("");
     let discountIdNo = $state("");
+    let discountName = $state("");
+    let discountTin = $state("");
     let weightInputElement = $state<HTMLInputElement | null>(null);
     let weightInputActive = $state(false);
     let queuedSales = $state<QueuedRequest[]>([]);
@@ -142,10 +147,10 @@
     let total = $derived($cartSummary.total);
     let itemCount = $derived($cartSummary.count);
     const discountLabels: Record<string, string> = {
-        senior_citizen: "Senior Citizen",
-        pwd: "PWD",
-        naac: "National Athlete",
-        solo_parent: "Solo Parent",
+        senior_citizen: "Senior Citizen · 20%",
+        pwd: "PWD · 20%",
+        naac: "National Athlete · 20%",
+        solo_parent: "Solo Parent · 10%",
     };
     let estimatedVatAmount = $derived.by(() => {
         if (user?.vat_status !== "vat") return 0;
@@ -479,6 +484,8 @@
     function openDiscountDialog() {
         discountDraftType = discountType;
         discountDraftIdNo = discountIdNo;
+        discountDraftName = discountName;
+        discountDraftTin = discountTin;
         discountError = "";
         discountDialogOpen = true;
     }
@@ -492,16 +499,31 @@
             discountError = "ID number is required";
             return;
         }
+        if (!discountDraftName.trim()) {
+            discountError = "Name of the cardholder is required";
+            return;
+        }
+        const beneficiaryTinError = tinError(discountDraftTin, "Cardholder TIN", true);
+        if (beneficiaryTinError) {
+            discountError = beneficiaryTinError;
+            return;
+        }
         discountType = discountDraftType;
         discountIdNo = discountDraftIdNo.trim();
+        discountName = discountDraftName.trim();
+        discountTin = discountDraftTin.trim();
         discountDialogOpen = false;
     }
 
     function removeDiscount() {
         discountType = "";
         discountIdNo = "";
+        discountName = "";
+        discountTin = "";
         discountDraftType = "";
         discountDraftIdNo = "";
+        discountDraftName = "";
+        discountDraftTin = "";
         discountError = "";
     }
 
@@ -527,6 +549,11 @@
         const tendered = Number(cashTendered);
         if (!Number.isFinite(tendered) || tendered < payableTotal) {
             error = "Cash received must cover the total amount due";
+            return;
+        }
+        const buyerTinError = tinError(buyerTin, "Buyer TIN", true);
+        if (buyerTinError) {
+            error = buyerTinError;
             return;
         }
         checkoutLoading = true;
@@ -555,6 +582,8 @@
                     buyer_business_style: buyerBusinessStyle.trim() || null,
                     discount_type: discountType || null,
                     discount_id_no: discountIdNo.trim() || null,
+                    discount_beneficiary_name: discountName.trim() || null,
+                    discount_beneficiary_tin: discountTin.trim() || null,
                 }),
             });
             lastInvoice = invoice;
@@ -1243,7 +1272,7 @@
                         <div class="flex items-start justify-between gap-2">
                             <div>
                                 <p class="font-medium text-primary">{discountLabels[discountType]}</p>
-                                <p class="text-muted-foreground">ID: {discountIdNo}</p>
+                                <p class="text-muted-foreground">{discountName} · ID: {discountIdNo}</p>
                             </div>
                             <button
                                 type="button"
@@ -1417,7 +1446,7 @@
                             <div class="flex items-start justify-between gap-2">
                                 <div>
                                     <p class="font-medium text-primary">{discountLabels[discountType]}</p>
-                                    <p class="text-muted-foreground">ID: {discountIdNo}</p>
+                                    <p class="text-muted-foreground">{discountName} · ID: {discountIdNo}</p>
                                 </div>
                                 <button
                                     type="button"
@@ -1505,6 +1534,17 @@
                 />
             </div>
 
+            <div class="grid gap-3 sm:grid-cols-2">
+                <div class="space-y-2">
+                    <Label for="precharge-discount-name">Cardholder name</Label>
+                    <Input id="precharge-discount-name" class="h-11" bind:value={discountDraftName} autocomplete="off" />
+                </div>
+                <div class="space-y-2">
+                    <Label for="precharge-discount-tin">Cardholder TIN <span class="font-normal text-muted-foreground">(if any)</span></Label>
+                    <Input id="precharge-discount-tin" class="h-11" placeholder="000-000-000" bind:value={discountDraftTin} autocomplete="off" />
+                </div>
+            </div>
+
             {#if discountDraftType}
                 <div class="rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
                     Estimated deduction: <span class="font-semibold text-foreground">₱{(
@@ -1522,7 +1562,7 @@
 
         <Dialog.Footer>
             <Button variant="outline" onclick={() => discountDialogOpen = false}>Cancel</Button>
-            <Button onclick={applyDiscount} disabled={!discountDraftType || !discountDraftIdNo.trim()}>
+            <Button onclick={applyDiscount} disabled={!discountDraftType || !discountDraftIdNo.trim() || !discountDraftName.trim()}>
                 Apply Discount
             </Button>
         </Dialog.Footer>
@@ -1601,7 +1641,7 @@
                         </div>
                         <div class="space-y-2">
                             <Label for="buyer-tin">TIN</Label>
-                            <Input id="buyer-tin" bind:value={buyerTin} />
+                            <Input id="buyer-tin" placeholder="000-000-000-00000" bind:value={buyerTin} />
                         </div>
                     </div>
                     <div class="space-y-2">

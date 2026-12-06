@@ -259,12 +259,12 @@ def test_naac_and_solo_parent_discounts_compute_without_vat_deduction():
     _, headers = _register(client, email="discount-expanded@example.com", vat_status="vat")
     product = _product(client, headers, price="112.00", stock="10")
 
-    naac = _invoice(client, headers, product, quantity=1, discount_type="naac", discount_id_no="NAAC-1")
+    naac = _invoice(client, headers, product, quantity=1, discount_type="naac", discount_id_no="NAAC-1", discount_beneficiary_name="Athlete")
     assert naac["discount_amount"] == 22.4
     assert naac["vat_deduction"] == 0.0
     assert naac["total_amount"] == 89.6
 
-    solo_parent = _invoice(client, headers, product, quantity=1, discount_type="solo_parent", discount_id_no="SP-1")
+    solo_parent = _invoice(client, headers, product, quantity=1, discount_type="solo_parent", discount_id_no="SP-1", discount_beneficiary_name="Parent")
     assert solo_parent["discount_amount"] == 11.2
     assert solo_parent["vat_deduction"] == 0.0
     assert solo_parent["total_amount"] == 100.8

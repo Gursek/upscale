@@ -137,6 +137,7 @@ def seller_snapshot(user, terminal=None) -> dict:
         "accredited_supplier_name": user.accredited_supplier_name,
         "accredited_supplier_address": user.accredited_supplier_address,
         "accredited_supplier_tin": user.accredited_supplier_tin,
+        "accredited_supplier_branch_code": user.accredited_supplier_branch_code,
         "software_version": user.software_version,
         "reset_counter": user.reset_counter or 0,
     }
@@ -176,6 +177,7 @@ def compliance_readiness(user) -> dict:
         "accredited_supplier_name": user.accredited_supplier_name,
         "accredited_supplier_address": user.accredited_supplier_address,
         "accredited_supplier_tin": user.accredited_supplier_tin,
+        "accredited_supplier_branch_code": user.accredited_supplier_branch_code,
         "software_version": user.software_version,
     }
     missing = [name for name, value in required.items() if not value]

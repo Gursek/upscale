@@ -30,6 +30,7 @@ from services.auth_context import (
     membership_context,
 )
 from services.compliance import add_audit_event, compliance_readiness
+from services.tax_ids import TaxIdError, normalize_branch_code, normalize_tin
 from services.permissions import effective_permissions
 from services.rbac import permission_required, roles_required
 
@@ -46,6 +47,7 @@ COMPLIANCE_FIELDS = (
     "accredited_supplier_name",
     "accredited_supplier_address",
     "accredited_supplier_tin",
+    "accredited_supplier_branch_code",
     "software_version",
         "business_day_cutoff",
 )
@@ -279,6 +281,11 @@ def register():
             "error": f"Password must include {', '.join(password_errors)}"
         }), 400
 
+    try:
+        registration_tin = normalize_tin(data.get("tin"))
+    except TaxIdError as exc:
+        return jsonify({"error": str(exc)}), 400
+
     user = User(
         email=data["email"],
         password_hash=generate_password_hash(data["password"]),
@@ -286,7 +293,7 @@ def register():
         business_name=data["business_name"],
         registered_name=data.get("registered_name") or data["business_name"],
         business_address=data.get("business_address"),
-        tin=data.get("tin"),
+        tin=registration_tin,
         vat_status=data.get("vat_status", "non_vat"),
     )
     db.session.add(user)
@@ -666,8 +673,18 @@ def update_current_user():
 
     if "vat_status" in data and data["vat_status"] not in ("vat", "non_vat"):
         return jsonify({"error": "vat_status must be 'vat' or 'non_vat'"}), 400
-    if user.branch_code and (not user.branch_code.isdigit() or len(user.branch_code) != 5):
-        return jsonify({"error": "branch_code must contain exactly 5 digits"}), 400
+    try:
+        user.tin = normalize_tin(user.tin)
+        user.accredited_supplier_tin = normalize_tin(
+            user.accredited_supplier_tin, label="Supplier TIN"
+        )
+        user.branch_code = normalize_branch_code(user.branch_code)
+        user.accredited_supplier_branch_code = normalize_branch_code(
+            user.accredited_supplier_branch_code, label="Supplier branch code"
+        )
+    except TaxIdError as exc:
+        db.session.rollback()
+        return jsonify({"error": str(exc)}), 400
     if user.business_day_cutoff:
         try:
             datetime.strptime(user.business_day_cutoff, "%H:%M")

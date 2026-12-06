@@ -43,6 +43,7 @@ ROLE_PRESETS = {
 
 LOCKED_ACTIONS = {
     "sales.void": frozenset({"owner", "manager"}),
+    "sales.return": frozenset({"owner", "manager"}),
     "readings.z": frozenset({"owner", "manager"}),
     "terminals.manage": frozenset({"owner", "manager"}),
     "settings.manage": frozenset({"owner"}),

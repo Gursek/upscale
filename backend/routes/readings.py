@@ -77,6 +77,21 @@ def _terminal_fields(r) -> dict:
     }
 
 
+def _document_fields(r) -> dict:
+    """Void and return slips issued on the reading's terminal that day."""
+    return_amount = float(r.return_amount or 0)
+    return {
+        "void_amount": float(r.void_amount or 0),
+        "starting_void_no": r.starting_void_no,
+        "ending_void_no": r.ending_void_no,
+        "return_count": r.return_count or 0,
+        "return_amount": return_amount,
+        "starting_return_no": r.starting_return_no,
+        "ending_return_no": r.ending_return_no,
+        "net_sales_after_returns": float(r.total_sales or 0) - return_amount,
+    }
+
+
 def _x_to_dict(r: XReading) -> dict:
     result = {
         "id": r.id,
@@ -94,6 +109,7 @@ def _x_to_dict(r: XReading) -> dict:
         "ending_invoice_no": r.ending_invoice_no,
         "cash_sales": float(r.cash_sales or 0),
         "reset_counter": r.reset_counter or 0,
+        **_document_fields(r),
     }
     result.update(_report_breakdown(
         r.user_id, r.organization_id, r.branch_id, r.shift_date, r.terminal_id
@@ -120,6 +136,7 @@ def _z_to_dict(r: ZReading) -> dict:
         "ending_invoice_no": r.ending_invoice_no,
         "cash_sales": float(r.cash_sales or 0),
         "reset_counter": r.reset_counter or 0,
+        **_document_fields(r),
     }
     result.update(_report_breakdown(
         r.user_id, r.organization_id, r.branch_id, r.business_date, r.terminal_id
@@ -403,6 +420,10 @@ def export_z_reading(reading_id):
         ("Starting Invoice", reading.starting_invoice_no or "-", "Ending Invoice", reading.ending_invoice_no or "-"),
         ("Transactions", reading.transaction_count, "Voids", reading.void_count),
         ("Payment Mode", "Cash", "Reset Counter", reading.reset_counter or 0),
+        ("Starting Void Slip", reading.starting_void_no or "-", "Ending Void Slip", reading.ending_void_no or "-"),
+        ("Voided Amount", float(reading.void_amount or 0), "", ""),
+        ("Starting Return Slip", reading.starting_return_no or "-", "Ending Return Slip", reading.ending_return_no or "-"),
+        ("Returns", reading.return_count or 0, "Refunded Amount", float(reading.return_amount or 0)),
     ]
     for row_index, values in enumerate(summary, start=8):
         for column_index, value in enumerate(values, start=1):
@@ -412,10 +433,10 @@ def export_z_reading(reading_id):
                 cell.font = bold_font
                 cell.fill = light_fill
 
-    ws["A12"] = "Sales Breakdown"
-    ws["A12"].font = white_font
-    ws["A12"].fill = dark_fill
-    ws.merge_cells("A12:D12")
+    sales_header = 8 + len(summary) + 1
+    ws.cell(sales_header, 1, "Sales Breakdown").font = white_font
+    ws.cell(sales_header, 1).fill = dark_fill
+    ws.merge_cells(start_row=sales_header, start_column=1, end_row=sales_header, end_column=4)
     sales_rows = [
         ("Gross Sales", reading.total_sales),
         ("VATable Sales", reading.vatable_sales),
@@ -427,14 +448,16 @@ def export_z_reading(reading_id):
         ("Discounts", breakdown["discount_amount"]),
         ("Net Total", breakdown["net_total"]),
         ("Cash Sales", reading.cash_sales or 0),
+        ("Less: Returns / Refunds", reading.return_amount or 0),
+        ("Net Sales after Returns", (reading.total_sales or 0) - (reading.return_amount or 0)),
     ]
-    for row_index, (label, amount) in enumerate(sales_rows, start=13):
+    for row_index, (label, amount) in enumerate(sales_rows, start=sales_header + 1):
         ws.cell(row_index, 1, label).font = bold_font
         ws.cell(row_index, 4, float(amount)).number_format = currency_format
         for column_index in range(1, 5):
             ws.cell(row_index, column_index).border = border
 
-    category_start = 23
+    category_start = sales_header + 1 + len(sales_rows) + 1
     ws.merge_cells(start_row=category_start, start_column=1, end_row=category_start, end_column=4)
     ws.cell(category_start, 1, "Sales by Category").font = white_font
     ws.cell(category_start, 1).fill = dark_fill
@@ -574,9 +597,31 @@ def export_ejournal():
                     f"Amount: ₱{float(snapshot.get('discount_amount', 0)):,.2f}"
                 )
         elif entry.entry_type == "void":
-            lines.append(f"[VOID] #{_journal_number(snapshot)} {entry_time}")
+            slip = snapshot.get("void_document") or {}
+            slip_label = (
+                f" | Void slip {slip.get('terminal_code') or ''} {slip.get('display_void_number')}".replace("  ", " ")
+                if slip else ""
+            )
+            lines.append(f"[VOID] #{_journal_number(snapshot)} {entry_time}{slip_label}")
             lines.append(f"  Reason: {snapshot.get('voided_reason') or snapshot.get('reason') or 'Not specified'}")
             lines.append(f"  Voided By: {snapshot.get('voided_by') or ''}")
+        elif entry.entry_type == "return":
+            lines.append(
+                f"[RETURN] #{snapshot.get('terminal_code') or ''} "
+                f"{snapshot.get('display_return_number', '')} {entry_time}".replace("# ", "#")
+            )
+            lines.append(
+                f"  Invoice: {snapshot.get('invoice_register_label') or ''} | "
+                f"Refund: ₱{float(snapshot.get('refund_amount', 0)):,.2f} | "
+                f"Paid from: {snapshot.get('paid_from')} | By: {snapshot.get('processed_by') or ''}"
+            )
+            for line in snapshot.get("lines") or []:
+                lines.append(
+                    f"    {line.get('description')} x{line.get('quantity')}"
+                    f"{'' if line.get('restocked') else ' (written off)'}"
+                    f" ₱{float(line.get('refund_amount', 0)):,.2f}"
+                )
+            lines.append(f"  Reason: {snapshot.get('reason') or ''}")
         elif entry.entry_type == "x_reading":
             lines.append(f"[X-READING] {snapshot.get('terminal_code') or ''} {entry_time}".replace("  ", " "))
             lines.append(

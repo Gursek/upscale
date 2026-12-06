@@ -10,6 +10,8 @@
     import * as AlertDialog from "$lib/components/ui/alert-dialog";
     import AppQuickNav from "$lib/components/AppQuickNav.svelte";
     import TerminalSelect from "$lib/components/TerminalSelect.svelte";
+    import ReturnDialog from "./ReturnDialog.svelte";
+    import { openPrintable } from "$lib/documents";
     import {
         needsTerminalPick, rememberTerminal, terminalLabel, terminalPayload, terminalState,
     } from "$lib/terminals";
@@ -18,7 +20,7 @@
     import {
         ReceiptText, Search, Eye,
         Ban, Loader2, ChevronDown, ChevronUp,
-        Download, FileText, LockKeyhole, Printer
+        Download, FileText, LockKeyhole, Printer, Undo2
     } from "lucide-svelte";
 
     // --- State ---
@@ -42,6 +44,13 @@
     let selectedInvoice = $state<any>(null);
     let voidReason = $state("");
     let voidLoading = $state(false);
+    let returnDialogOpen = $state(false);
+    let canReturnMore = $derived(
+        selectedInvoice?.status === "active" &&
+        (selectedInvoice?.items ?? []).some(
+            (item: any) => Number(item.quantity) - Number(item.returned_quantity ?? 0) > 0
+        )
+    );
     let zReadings = $state<any[]>([]);
     let zDialogOpen = $state(false);
     let zPassword = $state("");
@@ -135,9 +144,30 @@
         else { successMessage = msg; setTimeout(() => successMessage = "", 3000); }
     }
 
-    function openViewDialog(invoice: any) {
+    async function openViewDialog(invoice: any) {
         selectedInvoice = invoice;
         viewDialogOpen = true;
+        try {
+            // The detail adds the void slip, return slips and returned quantities.
+            const detail = await apiJson<any>(`/invoices/${invoice.id}`);
+            if (selectedInvoice?.id === invoice.id) selectedInvoice = detail;
+        } catch (e: any) {
+            flash(e.message, true);
+        }
+    }
+
+    async function printDocument(path: string) {
+        try {
+            await openPrintable(path);
+        } catch (e: any) {
+            flash(e.message, true);
+        }
+    }
+
+    async function onReturned(returned: any) {
+        flash(`Return slip ${returned.display_return_number} recorded — refund ₱${Number(returned.refund_amount).toFixed(2)}`);
+        await loadInvoices();
+        await openViewDialog(selectedInvoice);
     }
 
     function openVoidDialog(invoice: any) {
@@ -149,14 +179,19 @@
     async function voidInvoice() {
         voidLoading = true;
         try {
-            await apiJson(`/invoices/${selectedInvoice.id}/void`, {
+            const result = await apiJson<any>(`/invoices/${selectedInvoice.id}/void`, {
                 method: "POST",
                 body: JSON.stringify({ reason: voidReason }),
             });
-            flash(`Invoice #${selectedInvoice.invoice_number} voided`);
+            const slip = result.void_document;
+            flash(slip
+                ? `Invoice #${selectedInvoice.invoice_number} voided — void slip ${slip.display_void_number}`
+                : `Invoice #${selectedInvoice.invoice_number} voided`);
+
             voidDialogOpen = false;
-            viewDialogOpen = false;
             await loadInvoices();
+            // Reopen the sale so the void slip can be printed with one click.
+            await openViewDialog(selectedInvoice);
         } catch (e: any) {
             flash(e.message, true);
         } finally {
@@ -479,7 +514,7 @@
 
 <!-- View Invoice Dialog -->
 <Dialog.Root bind:open={viewDialogOpen}>
-    <Dialog.Content class="max-w-md max-h-[90vh] overflow-y-auto">
+    <Dialog.Content class="sm:max-w-md max-h-[90vh] overflow-y-auto">
         <Dialog.Header>
             <Dialog.Title class="flex items-center gap-2">
                 <span class="font-mono">Invoice #{selectedInvoice?.invoice_number}</span>
@@ -515,6 +550,9 @@
                             </div>
                             <span class="font-medium shrink-0">₱{Number(item.line_total).toFixed(2)}</span>
                         </div>
+                        {#if Number(item.returned_quantity) > 0}
+                            <p class="text-xs text-amber-700 -mt-1">{item.returned_quantity} returned</p>
+                        {/if}
                     {/each}
                 </div>
 
@@ -561,9 +599,44 @@
                 </div>
 
                 {#if selectedInvoice.status === "voided"}
-                    <div class="bg-destructive/10 text-destructive text-xs rounded-md px-3 py-2">
-                        Voided {selectedInvoice.voided_at ? formatDate(selectedInvoice.voided_at) : ""}
-                        {#if selectedInvoice.voided_reason}— {selectedInvoice.voided_reason}{/if}
+                    <div class="bg-destructive/10 text-destructive text-xs rounded-md px-3 py-2 flex items-center gap-2">
+                        <span class="flex-1">
+                            Voided {selectedInvoice.voided_at ? formatDate(selectedInvoice.voided_at) : ""}
+                            {#if selectedInvoice.voided_reason}— {selectedInvoice.voided_reason}{/if}
+                            {#if selectedInvoice.void_document}
+                                <span class="block font-medium">Void slip {selectedInvoice.void_document.display_void_number}</span>
+                            {/if}
+                        </span>
+                        {#if selectedInvoice.void_document}
+                            <Button variant="outline" size="sm" onclick={() => printDocument(`/invoices/${selectedInvoice.id}/void-slip`)}>
+                                <Printer class="size-4 mr-1" /> Void slip
+                            </Button>
+                        {/if}
+                    </div>
+                {/if}
+
+                {#if selectedInvoice.returns?.length}
+                    <div class="space-y-2">
+                        <p class="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                            Returns · ₱{Number(selectedInvoice.refunded_total).toFixed(2)} refunded
+                        </p>
+                        {#each selectedInvoice.returns as returned (returned.id)}
+                            <div class="flex items-center gap-2 text-sm rounded-md border px-3 py-2">
+                                <div class="flex-1 min-w-0">
+                                    <p class="font-medium">
+                                        Return slip {returned.terminal_code ? `${returned.terminal_code} ` : ""}{returned.display_return_number}
+                                    </p>
+                                    <p class="text-xs text-muted-foreground truncate">
+                                        {formatDate(returned.created_at)} · {returned.reason}
+                                    </p>
+                                </div>
+                                <span class="tabular-nums">₱{Number(returned.refund_amount).toFixed(2)}</span>
+                                <Button variant="ghost" size="icon" aria-label="Print return slip {returned.display_return_number}"
+                                    onclick={() => printDocument(`/returns/${returned.id}/print`)}>
+                                    <Printer class="size-4" />
+                                </Button>
+                            </div>
+                        {/each}
                     </div>
                 {/if}
 
@@ -576,7 +649,12 @@
                 <Button variant="outline" size="sm" onclick={() => openInvoiceDocument(selectedInvoice, true)}>
                     <Printer class="size-4 mr-1" /> Reprint
                 </Button>
-                {#if selectedInvoice.status === "active" && can($auth, "sales.void")}
+                {#if canReturnMore && can($auth, "sales.return")}
+                    <Button variant="outline" size="sm" onclick={() => (returnDialogOpen = true)}>
+                        <Undo2 class="size-4 mr-1" /> Return items
+                    </Button>
+                {/if}
+                {#if selectedInvoice.status === "active" && can($auth, "sales.void") && !selectedInvoice.returns?.length}
                     <Button variant="destructive" size="sm"
                         onclick={() => { viewDialogOpen = false; openVoidDialog(selectedInvoice); }}>
                         <Ban class="size-4 mr-1" /> Void Invoice
@@ -587,6 +665,8 @@
         {/if}
     </Dialog.Content>
 </Dialog.Root>
+
+<ReturnDialog bind:open={returnDialogOpen} invoice={selectedInvoice} onDone={onReturned} />
 
 <!-- Void Confirmation -->
 <AlertDialog.Root bind:open={voidDialogOpen}>

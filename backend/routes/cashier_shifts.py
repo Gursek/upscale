@@ -37,9 +37,10 @@ def _money(value, field_name, *, required=True):
 
 
 def _drawer_payouts(shift) -> Decimal:
-    """Cash paid out of this shift's drawer: expenses, vale and salaries."""
+    """Cash paid out of this shift's drawer: expenses, vale, salaries, refunds."""
     from models.expense import Expense
     from models.payroll import CashAdvance, PayRun, PayRunLine
+    from models.sales_document import ReturnDocument
 
     def total(model, amount_column, *extra):
         value = db.session.query(db.func.coalesce(db.func.sum(amount_column), 0)).filter(
@@ -65,6 +66,7 @@ def _drawer_payouts(shift) -> Decimal:
         total(Expense, Expense.amount, Expense.status == "active")
         + total(CashAdvance, CashAdvance.amount, CashAdvance.status == "active")
         + Decimal(str(salaries or 0))
+        + total(ReturnDocument, ReturnDocument.refund_amount)
     )
 
 

@@ -6,6 +6,7 @@ from models.invoice import Invoice
 from models.ejournal import XReading, ZReading
 from models.terminal import Terminal
 from models.user import User
+from services.sales_documents import document_totals
 from services.business_time import business_day_utc_bounds, business_today, utc_now_naive
 
 
@@ -139,6 +140,7 @@ def generate_x_reading(user_id, membership, terminal, shift_date=None):
         ending_invoice_no=totals["ending_invoice_no"],
         cash_sales=totals["cash_sales"],
         reset_counter=terminal.invoice_reset_counter or 0,
+        **document_totals(terminal.id, start_dt, end_dt),
     )
     db.session.add(reading)
     db.session.flush()
@@ -193,6 +195,7 @@ def generate_z_reading(user_id, membership, terminal, business_date=None):
         ending_invoice_no=totals["ending_invoice_no"],
         cash_sales=totals["cash_sales"],
         reset_counter=terminal.invoice_reset_counter or 0,
+        **document_totals(terminal.id, start_dt, end_dt),
     )
     db.session.add(reading)
     db.session.flush()

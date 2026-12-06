@@ -1,4 +1,4 @@
-from flask import Blueprint, current_app, request, jsonify, send_file, Response
+from flask import Blueprint, request, jsonify, send_file, Response
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from datetime import datetime, date, timedelta, timezone
 from decimal import Decimal
@@ -46,7 +46,6 @@ from services.tenant_scope import TenantScopeError, resolve_branch_id
 from services.invoice_submission import (
     InvoiceSubmissionError,
     normalize_invoice_submission,
-    resolve_checkout_contract,
 )
 from services.shift_reconciliation import (
     adjustment_to_dict,
@@ -110,56 +109,6 @@ def _sale_shift_context(membership, branch_id, terminal_id, cashier_shift_id):
     if not terminal:
         raise SaleShiftContextError(
             "Active terminal not found", 404, "ACTIVE_TERMINAL_NOT_FOUND"
-        )
-    return terminal.id, shift.id
-
-
-def _legacy_sale_shift_context(membership, branch_id, requested_terminal_id):
-    query = CashierShift.query.filter_by(
-        organization_id=membership.organization_id,
-        branch_id=branch_id,
-        cashier_membership_id=membership.id,
-        status="open",
-    )
-    if requested_terminal_id in (None, ""):
-        shifts = query.order_by(CashierShift.id).limit(2).with_for_update().all()
-        if len(shifts) > 1:
-            raise SaleShiftContextError(
-                "terminal_id is required when the cashier has multiple open shifts",
-                400,
-                "TERMINAL_ID_REQUIRED",
-            )
-        if not shifts:
-            raise SaleShiftContextError(
-                "An open cashier shift is required before completing a sale",
-                409,
-                "OPEN_CASHIER_SHIFT_REQUIRED",
-            )
-        return shifts[0].terminal_id, shifts[0].id
-
-    try:
-        terminal_id = int(requested_terminal_id)
-    except (TypeError, ValueError) as exc:
-        raise SaleShiftContextError(
-            "terminal_id must be an integer", 400, "INVALID_TERMINAL_ID"
-        ) from exc
-
-    terminal = Terminal.query.filter_by(
-        id=terminal_id,
-        organization_id=membership.organization_id,
-        branch_id=branch_id,
-        status="active",
-    ).first()
-    if not terminal:
-        raise SaleShiftContextError(
-            "Active terminal not found", 404, "ACTIVE_TERMINAL_NOT_FOUND"
-        )
-    shift = query.filter_by(terminal_id=terminal.id).with_for_update().first()
-    if not shift:
-        raise SaleShiftContextError(
-            "The acting membership has no open shift on this terminal",
-            409,
-            "OPEN_CASHIER_SHIFT_REQUIRED",
         )
     return terminal.id, shift.id
 
@@ -524,33 +473,8 @@ def create_invoice():
     data = request.get_json(silent=True)
     membership = current_membership()
     try:
-        contract = resolve_checkout_contract(
-            data, current_app.config["CHECKOUT_CONTRACT_MODE"]
-        )
-        if contract == "legacy":
-            current_app.logger.warning(
-                "checkout_contract_legacy_used organization_id=%s "
-                "membership_id=%s user_id=%s",
-                membership.organization_id,
-                membership.id,
-                user_id,
-            )
-            branch_id = resolve_branch_id(data.get("branch_id"), required=True)
-            cart = data.get("items", [])
-            if not cart:
-                return _submission_error("Cart is empty", 400, "EMPTY_CART")
-            submission = {
-                "client_transaction_id": None,
-                "client_captured_at": None,
-                "request_fingerprint": None,
-                "branch_id": branch_id,
-                "terminal_id": data.get("terminal_id"),
-                "cashier_shift_id": None,
-                "items": cart,
-            }
-        else:
-            submission = normalize_invoice_submission(data)
-            branch_id = resolve_branch_id(submission["branch_id"], required=True)
+        submission = normalize_invoice_submission(data)
+        branch_id = resolve_branch_id(submission["branch_id"], required=True)
     except InvoiceSubmissionError as exc:
         return _submission_error(str(exc), 400, exc.code)
     except TenantScopeError as exc:
@@ -563,17 +487,12 @@ def create_invoice():
         return existing_response
 
     try:
-        if contract == "legacy":
-            terminal_id, cashier_shift_id = _legacy_sale_shift_context(
-                membership, branch_id, submission["terminal_id"]
-            )
-        else:
-            terminal_id, cashier_shift_id = _sale_shift_context(
-                membership,
-                branch_id,
-                submission["terminal_id"],
-                submission["cashier_shift_id"],
-            )
+        terminal_id, cashier_shift_id = _sale_shift_context(
+            membership,
+            branch_id,
+            submission["terminal_id"],
+            submission["cashier_shift_id"],
+        )
     except SaleShiftContextError as exc:
         return _submission_error(
             str(exc),

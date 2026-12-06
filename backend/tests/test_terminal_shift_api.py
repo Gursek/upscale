@@ -232,14 +232,17 @@ def test_invoice_requires_an_open_cashier_shift(terminal_app):
     terminal = client.get(
         "/api/terminals/", headers=account["headers"]
     ).get_json()[0]
+    # Without an open shift the POS has no shift to send, and a sale must name one.
     response = client.post("/api/invoices/", headers=account["headers"], json={
         "branch_id": terminal["branch_id"],
         "terminal_id": terminal["id"],
+        "client_transaction_id": str(uuid4()),
+        "client_captured_at": datetime.now(timezone.utc).isoformat(),
         "items": [{"product_id": product.get_json()["id"], "quantity": 1}],
         "cash_tendered": "50.00",
     })
-    assert response.status_code == 409
-    assert response.get_json()["code"] == "OPEN_CASHIER_SHIFT_REQUIRED"
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "CASHIER_SHIFT_ID_REQUIRED"
     with terminal_app.app_context():
         assert Invoice.query.filter_by(
             organization_id=account["organization_id"]

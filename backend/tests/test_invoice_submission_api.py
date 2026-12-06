@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-import logging
 from uuid import uuid4
 
 import pytest
@@ -257,83 +256,42 @@ def test_submission_validation_returns_400_and_inaccessible_shift_returns_404(
     assert _stock(submission_app, account_a, product["id"]) == 10.0
 
 
-def test_compat_checkout_contract_routes_all_none_and_partial_identity_shapes(
-    submission_app, caplog
-):
-    assert submission_app.config["CHECKOUT_CONTRACT_MODE"] == "compat"
+def test_checkout_requires_the_full_sale_identity(submission_app):
+    """Every sale carries its shift, a client transaction id and capture time.
+
+    The old shape without them (and any partial mix) is refused before
+    anything is written, so a sale can never be guessed onto a shift.
+    """
     client = submission_app.test_client()
-    account = _account(client, "contract-shapes")
+    account = _account(client, "strict-contract")
     product = _product(client, account)
+    identity = {"cashier_shift_id", "client_transaction_id", "client_captured_at"}
 
-    strict_payload = _payload(account, product["id"])
-    strict_response = client.post(
-        "/api/invoices/", headers=account["headers"], json=strict_payload
-    )
-    assert strict_response.status_code == 201, strict_response.get_json()
-    assert strict_response.get_json()["client_transaction_id"] == (
-        strict_payload["client_transaction_id"]
-    )
-
-    legacy_payload = {
-        key: value
-        for key, value in _payload(account, product["id"]).items()
-        if key not in {
-            "cashier_shift_id",
-            "client_transaction_id",
-            "client_captured_at",
-        }
+    old_shape = {
+        key: value for key, value in _payload(account, product["id"]).items()
+        if key not in identity
     }
-    with caplog.at_level(logging.WARNING):
-        legacy_response = client.post(
-            "/api/invoices/", headers=account["headers"], json=legacy_payload
-        )
-    assert legacy_response.status_code == 201, legacy_response.get_json()
-    assert legacy_response.get_json()["cashier_shift_id"] == account["shift_id"]
-    assert legacy_response.get_json()["client_transaction_id"] is None
-    assert any(
-        "checkout_contract_legacy_used" in record.getMessage()
-        and f"organization_id={account['organization_id']}" in record.getMessage()
-        for record in caplog.records
-    )
+    response = client.post("/api/invoices/", headers=account["headers"], json=old_shape)
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "CLIENT_TRANSACTION_ID_REQUIRED"
 
-    partial_payload = _payload(account, product["id"])
-    partial_payload.pop("client_captured_at")
-    partial_response = client.post(
-        "/api/invoices/", headers=account["headers"], json=partial_payload
-    )
-    assert partial_response.status_code == 400
-    assert partial_response.get_json()["code"] == "PARTIAL_CHECKOUT_IDENTITY"
+    for missing, code in (
+        ("client_captured_at", "CLIENT_CAPTURED_AT_REQUIRED"),
+        ("cashier_shift_id", "CASHIER_SHIFT_ID_REQUIRED"),
+    ):
+        partial = _payload(account, product["id"])
+        partial.pop(missing)
+        response = client.post("/api/invoices/", headers=account["headers"], json=partial)
+        assert response.status_code == 400, missing
+        assert response.get_json()["code"] == code
 
     with submission_app.app_context():
         assert Invoice.query.filter_by(
             organization_id=account["organization_id"]
-        ).count() == 2
-    assert _stock(submission_app, account, product["id"]) == 8.0
-
-
-def test_strict_checkout_contract_rejects_legacy_shape(submission_app, caplog):
-    submission_app.config["CHECKOUT_CONTRACT_MODE"] = "strict"
-    client = submission_app.test_client()
-    account = _account(client, "strict-contract")
-    product = _product(client, account)
-    payload = {
-        key: value
-        for key, value in _payload(account, product["id"]).items()
-        if key not in {
-            "cashier_shift_id",
-            "client_transaction_id",
-            "client_captured_at",
-        }
-    }
-
-    with caplog.at_level(logging.WARNING):
-        response = client.post(
-            "/api/invoices/", headers=account["headers"], json=payload
-        )
-    assert response.status_code == 400
-    assert response.get_json()["code"] == "CLIENT_TRANSACTION_ID_REQUIRED"
-    assert not any(
-        "checkout_contract_legacy_used" in record.getMessage()
-        for record in caplog.records
-    )
+        ).count() == 0
     assert _stock(submission_app, account, product["id"]) == 10.0
+
+    complete = client.post(
+        "/api/invoices/", headers=account["headers"], json=_payload(account, product["id"])
+    )
+    assert complete.status_code == 201, complete.get_json()

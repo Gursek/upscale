@@ -216,3 +216,51 @@ class ZReading(db.Model):
             name="fk_z_reading_generated_by_org",
         ),
     )
+
+
+class SavedJournal(db.Model):
+    """A terminal's e-journal for one business date, written once at its Z-Reading.
+
+    The text never changes after it is saved. ``content_sha256`` fingerprints
+    the file, ``entries_sha256`` the journal rows it was built from, and
+    ``chain_sha256`` links it to the terminal's previous saved journal, so an
+    edited file, edited or deleted entries, or a removed day all show up.
+    """
+
+    __tablename__ = "e_journal_files"
+
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(
+        db.Integer, db.ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False
+    )
+    branch_id = db.Column(db.Integer, nullable=False)
+    terminal_id = db.Column(db.Integer, nullable=False)
+    business_date = db.Column(db.Date, nullable=False)
+    z_reading_id = db.Column(
+        db.Integer, db.ForeignKey("z_readings.id", ondelete="RESTRICT"), nullable=False, unique=True
+    )
+    content = db.Column(db.Text, nullable=False)
+    content_sha256 = db.Column(db.String(64), nullable=False)
+    entries_sha256 = db.Column(db.String(64), nullable=False)
+    entry_count = db.Column(db.Integer, nullable=False)
+    previous_chain_sha256 = db.Column(db.String(64))
+    chain_sha256 = db.Column(db.String(64), nullable=False, unique=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ["branch_id", "organization_id"],
+            ["branches.id", "branches.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_ejournal_file_branch_org",
+        ),
+        db.ForeignKeyConstraint(
+            ["terminal_id", "organization_id", "branch_id"],
+            ["terminals.id", "terminals.organization_id", "terminals.branch_id"],
+            ondelete="RESTRICT",
+            name="fk_ejournal_file_terminal_tenant",
+        ),
+        db.UniqueConstraint(
+            "terminal_id", "business_date", name="uq_ejournal_file_terminal_date"
+        ),
+    )

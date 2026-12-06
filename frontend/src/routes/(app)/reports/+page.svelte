@@ -9,6 +9,10 @@
     import * as Tabs from "$lib/components/ui/tabs";
     import * as Table from "$lib/components/ui/table";
     import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import TerminalSelect from "$lib/components/TerminalSelect.svelte";
+    import {
+        needsTerminalPick, rememberTerminal, terminalLabel, terminalPayload, terminalState,
+    } from "$lib/terminals";
     import {
         ArrowLeft, BookOpenText, ChevronDown, ChevronUp, Download,
         FileBarChart, FileClock, Loader2, LockKeyhole, Play, ReceiptText
@@ -31,6 +35,9 @@
     let passwordError = $state("");
     let zLoading = $state(false);
     let xLoading = $state(false);
+    // Readings are per terminal; the picker only shows when there are several.
+    let readingTerminal = $state("");
+    let multiTerminal = $derived(needsTerminalPick($terminalState.terminals));
 
     let dailyInvoices = $derived(
         invoices.filter((invoice) => phDateString(new Date(invoice.date_time)) === selectedDate)
@@ -42,7 +49,14 @@
     );
     let dailyTransactions = $derived(dailyInvoices.filter((invoice) => invoice.status === "active").length);
     let dailyVoids = $derived(dailyInvoices.filter((invoice) => invoice.status === "voided").length);
-    let selectedDateZ = $derived(zReadings.find((reading) => reading.business_date === selectedDate));
+    let selectedDateZs = $derived(zReadings.filter((reading) => reading.business_date === selectedDate));
+
+    async function exportSelectedDateZ() {
+        for (const reading of selectedDateZs) {
+            const suffix = reading.terminal_code ? `-${reading.terminal_code}` : "";
+            await downloadFile(`/readings/z/${reading.id}/export`, `z-reading-${selectedDate}${suffix}.xlsx`);
+        }
+    }
 
     onMount(loadReports);
 
@@ -130,11 +144,12 @@
             });
             const reading = await apiJson<any>("/readings/z", {
                 method: "POST",
-                body: JSON.stringify({ password }),
+                body: JSON.stringify({ password, ...terminalPayload(readingTerminal) }),
             });
+            rememberTerminal(readingTerminal);
             zDialogOpen = false;
             password = "";
-            flash(`Z-Reading #${reading.z_counter} generated`);
+            flash(`Z-Reading #${reading.z_counter} generated for ${terminalLabel(reading)}`);
             await loadReports();
         } catch (e: any) {
             passwordError = e.message === "Incorrect password" || e.message === "Password confirmation failed"
@@ -150,9 +165,10 @@
         try {
             const reading = await apiJson<any>("/readings/x", {
                 method: "POST",
-                body: JSON.stringify({}),
+                body: JSON.stringify(terminalPayload(readingTerminal)),
             });
-            flash(`X-Reading generated at ${formatDateTime(reading.generated_at)}`);
+            rememberTerminal(readingTerminal);
+            flash(`X-Reading for ${terminalLabel(reading)} generated at ${formatDateTime(reading.generated_at)}`);
             await loadReports();
         } catch (e: any) {
             flash(e.message, true);
@@ -221,9 +237,9 @@
                         </div>
                         <Button
                             variant="outline"
-                            disabled={!selectedDateZ}
-                            title={selectedDateZ ? "Export Z-Reading Excel" : "Generate a Z-Reading for this date before exporting"}
-                            onclick={() => selectedDateZ && downloadFile(`/readings/z/${selectedDateZ.id}/export`, `z-reading-${selectedDate}.xlsx`)}
+                            disabled={selectedDateZs.length === 0}
+                            title={selectedDateZs.length ? "Export the Z-Reading Excel for each terminal" : "Generate a Z-Reading for this date before exporting"}
+                            onclick={exportSelectedDateZ}
                         >
                             <Download /> Export Excel
                         </Button>
@@ -248,7 +264,10 @@
                                 <Table.Body>
                                     {#each dailyInvoices as invoice}
                                         <Table.Row>
-                                            <Table.Cell class="font-mono">#{invoice.invoice_number}</Table.Cell>
+                                            <Table.Cell class="font-mono">
+                                                #{invoice.display_invoice_number ?? invoice.invoice_number}
+                                                {#if multiTerminal && invoice.terminal_code}<span class="block text-xs text-muted-foreground font-sans">{invoice.terminal_code}</span>{/if}
+                                            </Table.Cell>
                                             <Table.Cell>{formatDateTime(invoice.date_time)}</Table.Cell>
                                             <Table.Cell>{invoice.items.length}</Table.Cell>
                                             <Table.Cell class="text-right font-medium">{money(invoice.total_amount)}</Table.Cell>
@@ -273,7 +292,7 @@
                     <section class="bg-background border rounded-xl p-4 flex items-center gap-3">
                         <div class="flex-1">
                             <h2 class="font-semibold">Z-Reading Report</h2>
-                            <p class="text-sm text-muted-foreground">Final end-of-day sales closure. Only one can be generated per business date.</p>
+                            <p class="text-sm text-muted-foreground">Final end-of-day sales closure. One per terminal per business date; it closes only that terminal.</p>
                         </div>
                         <Button onclick={() => { password = ""; passwordError = ""; zDialogOpen = true; }}>
                             <LockKeyhole /> Generate Z-Reading
@@ -296,7 +315,10 @@
                                 <Table.Body>
                                     {#each zReadings as reading}
                                         <Table.Row>
-                                            <Table.Cell>{reading.business_date}</Table.Cell>
+                                            <Table.Cell>
+                                                {reading.business_date}
+                                                {#if multiTerminal}<span class="block text-xs text-muted-foreground">{terminalLabel(reading)}</span>{/if}
+                                            </Table.Cell>
                                             <Table.Cell>#{reading.z_counter}</Table.Cell>
                                             <Table.Cell class="text-right">{money(reading.total_sales)}</Table.Cell>
                                             <Table.Cell>{reading.transaction_count}</Table.Cell>
@@ -306,7 +328,7 @@
                                                     <Button variant="ghost" size="icon" aria-label="Toggle Z-Reading details" onclick={() => expandedZ = expandedZ === reading.id ? null : reading.id}>
                                                         {#if expandedZ === reading.id}<ChevronUp />{:else}<ChevronDown />{/if}
                                                     </Button>
-                                                    <Button variant="outline" size="sm" onclick={() => downloadFile(`/readings/z/${reading.id}/export`, `z-reading-${reading.business_date}.xlsx`)}>
+                                                    <Button variant="outline" size="sm" onclick={() => downloadFile(`/readings/z/${reading.id}/export`, `z-reading-${reading.business_date}${reading.terminal_code ? `-${reading.terminal_code}` : ""}.xlsx`)}>
                                                         <Download /> Export Excel
                                                     </Button>
                                                 </div>
@@ -350,12 +372,13 @@
                 </Tabs.Content>
 
                 <Tabs.Content value="x" class="space-y-4">
-                    <section class="bg-background border rounded-xl p-4 flex items-center gap-3">
+                    <section class="bg-background border rounded-xl p-4 flex flex-wrap items-end gap-3">
                         <div class="flex-1">
                             <h2 class="font-semibold">X-Reading</h2>
                             <p class="text-sm text-muted-foreground">Interim shift snapshot that can be generated multiple times without closing sales.</p>
                         </div>
-                        <Button onclick={generateXReading} disabled={xLoading} aria-busy={xLoading}>
+                        <div class="w-56"><TerminalSelect id="x-terminal" bind:value={readingTerminal} /></div>
+                        <Button onclick={generateXReading} disabled={xLoading || (multiTerminal && !readingTerminal)} aria-busy={xLoading}>
                             {#if xLoading}<Loader2 class="animate-spin" />{:else}<Play />{/if} Generate X-Reading
                         </Button>
                     </section>
@@ -376,7 +399,10 @@
                                 <Table.Body>
                                     {#each xReadings as reading}
                                         <Table.Row>
-                                            <Table.Cell>{formatDateTime(reading.generated_at)}</Table.Cell>
+                                            <Table.Cell>
+                                                {formatDateTime(reading.generated_at)}
+                                                {#if multiTerminal}<span class="block text-xs text-muted-foreground">{terminalLabel(reading)}</span>{/if}
+                                            </Table.Cell>
                                             <Table.Cell class="text-right">{money(reading.total_sales)}</Table.Cell>
                                             <Table.Cell>{reading.transaction_count}</Table.Cell>
                                             <Table.Cell>{reading.void_count}</Table.Cell>
@@ -408,15 +434,16 @@
     <Dialog.Content>
         <Dialog.Header>
             <Dialog.Title>Confirm Z-Reading</Dialog.Title>
-            <Dialog.Description>Enter your password to close the current Philippine business date.</Dialog.Description>
+            <Dialog.Description>Enter your password to close the current Philippine business date on this terminal.</Dialog.Description>
         </Dialog.Header>
         <div class="space-y-2">
+            <TerminalSelect id="z-terminal" bind:value={readingTerminal} />
             <Input type="password" bind:value={password} autocomplete="current-password" placeholder="Current password" aria-label="Password confirmation" />
             {#if passwordError}<p class="text-sm text-destructive" role="alert">{passwordError}</p>{/if}
         </div>
         <Dialog.Footer>
             <Button variant="outline" onclick={() => zDialogOpen = false}>Cancel</Button>
-            <Button onclick={generateZReading} disabled={!password || zLoading} aria-busy={zLoading}>
+            <Button onclick={generateZReading} disabled={!password || zLoading || (multiTerminal && !readingTerminal)} aria-busy={zLoading}>
                 {#if zLoading}<Loader2 class="animate-spin" />{:else}<LockKeyhole />{/if} Generate Z-Reading
             </Button>
         </Dialog.Footer>

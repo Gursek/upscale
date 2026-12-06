@@ -9,6 +9,10 @@
     import * as Dialog from "$lib/components/ui/dialog";
     import * as AlertDialog from "$lib/components/ui/alert-dialog";
     import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import TerminalSelect from "$lib/components/TerminalSelect.svelte";
+    import {
+        needsTerminalPick, rememberTerminal, terminalLabel, terminalPayload, terminalState,
+    } from "$lib/terminals";
     import { auth } from "$lib/stores/auth";
     import { can } from "$lib/permissions";
     import {
@@ -42,6 +46,10 @@
     let zDialogOpen = $state(false);
     let zPassword = $state("");
     let zLoading = $state(false);
+    // X/Z readings are per terminal; pick one when the business has several.
+    let readingTerminal = $state("");
+    let multiTerminal = $derived(needsTerminalPick($terminalState.terminals));
+    let needsTerminal = $derived(multiTerminal && !readingTerminal);
 
     // --- Derived ---
     // Totals come from the server and cover the whole selected period,
@@ -171,9 +179,10 @@
             });
             const reading = await apiJson<any>("/readings/z", {
                 method: "POST",
-                body: JSON.stringify({ password: zPassword }),
+                body: JSON.stringify({ password: zPassword, ...terminalPayload(readingTerminal) }),
             });
-            flash(`Z-Reading #${reading.z_counter} generated`);
+            rememberTerminal(readingTerminal);
+            flash(`Z-Reading #${reading.z_counter} generated for ${terminalLabel(reading)}`);
             zDialogOpen = false;
             zPassword = "";
             await loadInvoices();
@@ -409,19 +418,21 @@
             <p class="text-xs text-muted-foreground">
                 Generate end-of-shift (X-Reading) or end-of-day (Z-Reading) reports as required by BIR RMO 24-2023.
             </p>
+            <div class="max-w-xs"><TerminalSelect id="reading-terminal" bind:value={readingTerminal} /></div>
             <div class="flex gap-2 flex-wrap">
                 {#if can($auth, "pos")}
-                <Button variant="outline" size="sm" onclick={async () => {
+                <Button variant="outline" size="sm" disabled={needsTerminal} onclick={async () => {
                     try {
-                        const r = await apiJson<any>("/readings/x", { method: "POST", body: JSON.stringify({}) });
-                        flash(`X-Reading generated — ₱${Number(r.total_sales).toFixed(2)} total sales, ${r.transaction_count} transactions`);
+                        const r = await apiJson<any>("/readings/x", { method: "POST", body: JSON.stringify(terminalPayload(readingTerminal)) });
+                        rememberTerminal(readingTerminal);
+                        flash(`X-Reading for ${terminalLabel(r)} — ₱${Number(r.total_sales).toFixed(2)} total sales, ${r.transaction_count} transactions`);
                     } catch (e: any) { flash(e.message, true); }
                 }}>
                     X-Reading (End of Shift)
                 </Button>
                 {/if}
                 {#if can($auth, "readings.z")}
-                <Button variant="outline" size="sm" onclick={() => { zPassword = ""; zDialogOpen = true; }}>
+                <Button variant="outline" size="sm" disabled={needsTerminal} onclick={() => { zPassword = ""; zDialogOpen = true; }}>
                     <LockKeyhole class="size-4 mr-1" />
                     Z-Reading (End of Day)
                 </Button>
@@ -441,7 +452,10 @@
                     {#each zReadings as reading}
                         <li class="p-3 flex items-center gap-3">
                             <div class="flex-1">
-                                <p class="text-sm font-medium">Z-Reading #{reading.z_counter}</p>
+                                <p class="text-sm font-medium">
+                                    Z-Reading #{reading.z_counter}
+                                    {#if multiTerminal}<span class="text-xs font-normal text-muted-foreground">· {terminalLabel(reading)}</span>{/if}
+                                </p>
                                 <p class="text-xs text-muted-foreground">
                                     {reading.business_date} - PHP {Number(reading.total_sales).toFixed(2)}
                                 </p>
@@ -449,7 +463,7 @@
                             <Button
                                 variant="outline"
                                 size="sm"
-                                onclick={() => downloadFile(`/readings/z/${reading.id}/export`, `z-reading-${reading.business_date}.xlsx`)}
+                                onclick={() => downloadFile(`/readings/z/${reading.id}/export`, `z-reading-${reading.business_date}${reading.terminal_code ? `-${reading.terminal_code}` : ""}.xlsx`)}
                             >
                                 <Download class="size-4 mr-1" />
                                 Export Excel

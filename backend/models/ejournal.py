@@ -161,7 +161,24 @@ class ZReading(db.Model):
     reset_counter = db.Column(db.Integer, default=0)
 
     __table_args__ = (
-        db.UniqueConstraint("user_id", "business_date", name="uq_z_reading_user_business_date"),
+        # One Z-Reading per terminal per business date. Readings from before
+        # terminals existed keep the old per-account rule.
+        db.Index(
+            "uq_z_reading_terminal_business_date",
+            "terminal_id",
+            "business_date",
+            unique=True,
+            postgresql_where=db.text("terminal_id IS NOT NULL"),
+            sqlite_where=db.text("terminal_id IS NOT NULL"),
+        ),
+        db.Index(
+            "uq_z_reading_legacy_user_business_date",
+            "user_id",
+            "business_date",
+            unique=True,
+            postgresql_where=db.text("terminal_id IS NULL"),
+            sqlite_where=db.text("terminal_id IS NULL"),
+        ),
         db.ForeignKeyConstraint(
             ["branch_id", "organization_id"],
             ["branches.id", "branches.organization_id"],

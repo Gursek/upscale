@@ -15,7 +15,14 @@ from models.ejournal import EJournalEntry, XReading, ZReading
 from models.invoice import Invoice, InvoiceItem
 from models.product import Product
 from models.user import User
-from services.readings import generate_x_reading, generate_z_reading
+from models.terminal import Terminal
+from services.readings import (
+    closing_z_reading,
+    ReadingTerminalError,
+    generate_x_reading,
+    generate_z_reading,
+    resolve_reading_terminal,
+)
 from services.business_time import (
     business_day_utc_bounds,
     business_today,
@@ -30,15 +37,20 @@ from services.tenant_scope import TenantScopeError, resolve_branch_id
 readings_bp = Blueprint("readings", __name__)
 
 
-def _report_breakdown(user_id, organization_id, branch_id, report_date):
+def _terminal_filter(query, terminal_id):
+    """Narrow to a reading's terminal; unassigned legacy readings span the branch."""
+    return query.filter(Invoice.terminal_id == terminal_id) if terminal_id else query
+
+
+def _report_breakdown(user_id, organization_id, branch_id, report_date, terminal_id=None):
     user = User.query.get(user_id)
     start_dt, end_dt = business_day_utc_bounds(report_date, user.business_day_cutoff)
-    invoices = Invoice.query.filter(
+    invoices = _terminal_filter(Invoice.query.filter(
         Invoice.organization_id == organization_id,
         Invoice.branch_id == branch_id,
         Invoice.date_time >= start_dt,
         Invoice.date_time <= end_dt,
-    ).all()
+    ), terminal_id).all()
     active = [invoice for invoice in invoices if invoice.status == "active"]
     return {
         "sspt_sales": float(sum((invoice.sspt_sales for invoice in active), Decimal("0"))),
@@ -55,9 +67,20 @@ def _journal_number(snapshot: dict) -> str:
     return f"{code} {number}" if code else number
 
 
+def _terminal_fields(r) -> dict:
+    terminal = db.session.get(Terminal, r.terminal_id) if r.terminal_id else None
+    return {
+        "branch_id": r.branch_id,
+        "terminal_id": r.terminal_id,
+        "terminal_code": terminal.code if terminal else None,
+        "terminal_name": terminal.name if terminal else None,
+    }
+
+
 def _x_to_dict(r: XReading) -> dict:
     result = {
         "id": r.id,
+        **_terminal_fields(r),
         "shift_date": r.shift_date.isoformat(),
         "generated_at": to_business_iso(r.generated_at),
         "total_sales": float(r.total_sales),
@@ -73,7 +96,7 @@ def _x_to_dict(r: XReading) -> dict:
         "reset_counter": r.reset_counter or 0,
     }
     result.update(_report_breakdown(
-        r.user_id, r.organization_id, r.branch_id, r.shift_date
+        r.user_id, r.organization_id, r.branch_id, r.shift_date, r.terminal_id
     ))
     return result
 
@@ -81,6 +104,7 @@ def _x_to_dict(r: XReading) -> dict:
 def _z_to_dict(r: ZReading) -> dict:
     result = {
         "id": r.id,
+        **_terminal_fields(r),
         "business_date": r.business_date.isoformat(),
         "generated_at": to_business_iso(r.generated_at),
         "total_sales": float(r.total_sales),
@@ -98,18 +122,59 @@ def _z_to_dict(r: ZReading) -> dict:
         "reset_counter": r.reset_counter or 0,
     }
     result.update(_report_breakdown(
-        r.user_id, r.organization_id, r.branch_id, r.business_date
+        r.user_id, r.organization_id, r.branch_id, r.business_date, r.terminal_id
     ))
     return result
 
 
-def _reading_query(model, branch_id=None):
+def _reading_query(model, branch_id=None, terminal_id=None):
     membership = current_membership()
     query = model.query.filter_by(organization_id=membership.organization_id)
     effective_branch_id = resolve_branch_id(branch_id, required=False)
     if effective_branch_id is not None:
         query = query.filter_by(branch_id=effective_branch_id)
+    if terminal_id not in (None, ""):
+        try:
+            query = query.filter_by(terminal_id=int(terminal_id))
+        except ValueError as exc:
+            raise TenantScopeError("terminal_id must be a number", 400) from exc
     return query
+
+
+def _reading_terminal(membership, data, lock=False):
+    """Branch and terminal a new reading is for; raises the scope errors."""
+    requested_branch = data.get("branch_id")
+    if requested_branch in (None, "") and data.get("terminal_id") not in (None, ""):
+        # A chosen terminal names its branch; access is still checked below.
+        try:
+            chosen = Terminal.query.filter_by(
+                organization_id=membership.organization_id, id=int(data["terminal_id"])
+            ).first()
+        except (TypeError, ValueError):
+            chosen = None
+        if chosen:
+            requested_branch = chosen.branch_id
+    branch_id = resolve_branch_id(requested_branch, required=True)
+    terminal = resolve_reading_terminal(
+        membership.organization_id, branch_id, data.get("terminal_id")
+    )
+    if lock:
+        # Serialises Z-Readings on one terminal so the counter cannot repeat.
+        terminal = Terminal.query.filter_by(id=terminal.id).with_for_update().one()
+    return terminal
+
+
+def _terminal_error(exc):
+    return jsonify({"error": str(exc), "code": exc.code}), exc.status_code
+
+
+def _machine_label(user, terminal):
+    registration = terminal.active_registration()
+    return (
+        (registration.machine_identifier if registration else None)
+        or user.machine_identification_number
+        or terminal.code
+    )
 
 
 @readings_bp.route("/x", methods=["POST"])
@@ -121,20 +186,24 @@ def create_x_reading():
     user = User.query.get(user_id)
     membership = current_membership()
     try:
-        branch_id = resolve_branch_id(data.get("branch_id"), required=True)
+        terminal = _reading_terminal(membership, data)
     except TenantScopeError as exc:
         return jsonify({"error": str(exc)}), exc.status_code
+    except ReadingTerminalError as exc:
+        return _terminal_error(exc)
+    branch_id = terminal.branch_id
 
     shift_date = business_today(user.business_day_cutoff)
     if data.get("date"):
         shift_date = datetime.strptime(data["date"], "%Y-%m-%d").date()
 
-    reading, _ = generate_x_reading(user_id, membership, branch_id, shift_date)
+    reading, _ = generate_x_reading(user_id, membership, terminal, shift_date)
 
     db.session.add(EJournalEntry(
         user_id=user_id,
         organization_id=membership.organization_id,
         branch_id=branch_id,
+        terminal_id=terminal.id,
         created_by_membership_id=membership.id,
         entry_date=business_today(user.business_day_cutoff),
         entry_type="x_reading",
@@ -148,7 +217,7 @@ def create_x_reading():
         action="generate",
         branch_id=branch_id,
         actor=acting_user().actor_label,
-        terminal_id=user.machine_identification_number,
+        terminal_id=_machine_label(user, terminal),
         after=_x_to_dict(reading),
     )
     db.session.commit()
@@ -165,9 +234,12 @@ def create_z_reading():
     user = User.query.get(user_id)
     membership = current_membership()
     try:
-        branch_id = resolve_branch_id(data.get("branch_id"), required=True)
+        terminal = _reading_terminal(membership, data, lock=True)
     except TenantScopeError as exc:
         return jsonify({"error": str(exc)}), exc.status_code
+    except ReadingTerminalError as exc:
+        return _terminal_error(exc)
+    branch_id = terminal.branch_id
 
     if not user or not check_password_hash(user.password_hash, data.get("password", "")):
         return jsonify({"error": "Password confirmation failed"}), 401
@@ -176,23 +248,22 @@ def create_z_reading():
     if data.get("date"):
         business_date = datetime.strptime(data["date"], "%Y-%m-%d").date()
 
-    # Prevent duplicate Z-reading for the same business date
-    existing = ZReading.query.filter_by(
-        organization_id=membership.organization_id,
-        branch_id=branch_id,
-        business_date=business_date,
-    ).first()
-    if existing:
-        return jsonify({"error": f"Z-Reading already generated for {business_date}"}), 409
+    # One Z-Reading per terminal per business date (an older branch-wide
+    # Z-Reading for the date also closed this terminal).
+    if closing_z_reading(membership.organization_id, branch_id, terminal.id, business_date):
+        return jsonify({
+            "error": f"Z-Reading already generated for {terminal.code} on {business_date}"
+        }), 409
 
     reading, _ = generate_z_reading(
-        user_id, membership, branch_id, business_date
+        user_id, membership, terminal, business_date
     )
 
     db.session.add(EJournalEntry(
         user_id=user_id,
         organization_id=membership.organization_id,
         branch_id=branch_id,
+        terminal_id=terminal.id,
         created_by_membership_id=membership.id,
         entry_date=business_today(user.business_day_cutoff),
         entry_type="z_reading",
@@ -206,14 +277,16 @@ def create_z_reading():
         action="generate",
         branch_id=branch_id,
         actor=acting_user().actor_label,
-        terminal_id=user.machine_identification_number,
+        terminal_id=_machine_label(user, terminal),
         after=_z_to_dict(reading),
     )
     try:
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
-        return jsonify({"error": f"Z-Reading already generated for {business_date}"}), 409
+        return jsonify({
+            "error": f"Z-Reading already generated for {terminal.code} on {business_date}"
+        }), 409
 
     return jsonify(_z_to_dict(reading)), 201
 
@@ -224,7 +297,7 @@ def create_z_reading():
 def list_x_readings():
     try:
         readings = _reading_query(
-            XReading, request.args.get("branch_id")
+            XReading, request.args.get("branch_id"), request.args.get("terminal_id")
         ).order_by(XReading.generated_at.desc()).all()
     except TenantScopeError as exc:
         return jsonify({"error": str(exc)}), exc.status_code
@@ -237,14 +310,14 @@ def list_x_readings():
 def list_z_readings():
     try:
         readings = _reading_query(
-            ZReading, request.args.get("branch_id")
+            ZReading, request.args.get("branch_id"), request.args.get("terminal_id")
         ).order_by(ZReading.generated_at.desc()).all()
     except TenantScopeError as exc:
         return jsonify({"error": str(exc)}), exc.status_code
     return jsonify([_z_to_dict(r) for r in readings]), 200
 
 
-def _category_breakdown(user_id, organization_id, branch_id, business_date):
+def _category_breakdown(user_id, organization_id, branch_id, business_date, terminal_id=None):
     user = User.query.get(user_id)
     start_dt, end_dt = business_day_utc_bounds(business_date, user.business_day_cutoff)
     rows = db.session.query(
@@ -260,7 +333,10 @@ def _category_breakdown(user_id, organization_id, branch_id, business_date):
         Invoice.status == "active",
         Invoice.date_time >= start_dt,
         Invoice.date_time <= end_dt,
-    ).group_by(Product.category).all()
+    )
+    if terminal_id:
+        rows = rows.filter(Invoice.terminal_id == terminal_id)
+    rows = rows.group_by(Product.category).all()
 
     return [(category or "uncategorized", Decimal(str(total or 0))) for category, total in rows]
 
@@ -279,7 +355,8 @@ def export_z_reading(reading_id):
 
     user = User.query.get(user_id)
     categories = _category_breakdown(
-        user_id, reading.organization_id, reading.branch_id, reading.business_date
+        user_id, reading.organization_id, reading.branch_id, reading.business_date,
+        reading.terminal_id,
     )
     wb = Workbook()
     ws = wb.active
@@ -309,11 +386,17 @@ def export_z_reading(reading_id):
     ws["A5"].font = Font(size=13, bold=True)
     ws["A5"].alignment = Alignment(horizontal="center")
     ws.merge_cells("A6:D6")
-    ws["A6"] = f"Date: {reading.business_date.isoformat()} | Z-Counter: {reading.z_counter}"
+    terminal = db.session.get(Terminal, reading.terminal_id) if reading.terminal_id else None
+    terminal_label = f"Terminal: {terminal.code} ({terminal.name}) | " if terminal else "All terminals | "
+    ws["A6"] = (
+        f"{terminal_label}Date: {reading.business_date.isoformat()} | "
+        f"Z-Counter: {reading.z_counter}"
+    )
     ws["A6"].alignment = Alignment(horizontal="center")
 
     breakdown = _report_breakdown(
-        user_id, reading.organization_id, reading.branch_id, reading.business_date
+        user_id, reading.organization_id, reading.branch_id, reading.business_date,
+        reading.terminal_id,
     )
     summary = [
         ("Generated At", to_business_datetime(reading.generated_at).strftime("%Y-%m-%d %H:%M:%S"), "", ""),
@@ -495,14 +578,17 @@ def export_ejournal():
             lines.append(f"  Reason: {snapshot.get('voided_reason') or snapshot.get('reason') or 'Not specified'}")
             lines.append(f"  Voided By: {snapshot.get('voided_by') or ''}")
         elif entry.entry_type == "x_reading":
-            lines.append(f"[X-READING] {entry_time}")
+            lines.append(f"[X-READING] {snapshot.get('terminal_code') or ''} {entry_time}".replace("  ", " "))
             lines.append(
                 f"  Total Sales: ₱{float(snapshot.get('total_sales', 0)):,.2f} | "
                 f"Cash: ₱{float(snapshot.get('cash_sales', 0)):,.2f} | "
                 f"Transactions: {snapshot.get('transaction_count', 0)} | Voids: {snapshot.get('void_count', 0)}"
             )
         elif entry.entry_type == "z_reading":
-            lines.append(f"[Z-READING] #{snapshot.get('z_counter', '')} {entry_time}")
+            lines.append(
+                f"[Z-READING] {snapshot.get('terminal_code') or ''} "
+                f"#{snapshot.get('z_counter', '')} {entry_time}".replace("  ", " ")
+            )
             lines.append(
                 f"  Total Sales: ₱{float(snapshot.get('total_sales', 0)):,.2f} | "
                 f"Cash: ₱{float(snapshot.get('cash_sales', 0)):,.2f} | "

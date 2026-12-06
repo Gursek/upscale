@@ -1,6 +1,9 @@
 <script lang="ts">
     import { onMount } from "svelte";
-    import { auth } from "$lib/stores/auth";
+    import BranchSelect from "$lib/components/BranchSelect.svelte";
+    import {
+        branchName, branchPayload, branchState, loadBranches, needsBranchPick, rememberBranch,
+    } from "$lib/branches";
     import { apiJson } from "$lib/api";
     import { peso, type Column, type Employee } from "$lib/payroll";
     import { Button } from "$lib/components/ui/button";
@@ -37,10 +40,15 @@
         };
     }
     let form = $state(blank());
+    let employeeBranch = $state("");
+    let multiBranch = $derived(needsBranchPick($branchState));
 
     let visible = $derived(employees.filter((e) => showInactive || e.status === "active"));
 
-    onMount(load);
+    onMount(() => {
+        void loadBranches();
+        void load();
+    });
 
     async function load() {
         loading = true;
@@ -111,8 +119,9 @@
             } else {
                 await apiJson("/payroll/employees", {
                     method: "POST",
-                    body: JSON.stringify({ ...payload, branch_id: $auth?.context.branch_id ?? undefined }),
+                    body: JSON.stringify({ ...payload, branch_id: branchPayload(employeeBranch) }),
                 });
+                rememberBranch(employeeBranch);
             }
             dialogOpen = false;
             await load();
@@ -154,6 +163,7 @@
                             <p class="font-medium text-sm">{employee.full_name}</p>
                             <p class="text-xs text-muted-foreground">
                                 {employee.position ?? "No position"} · {peso(employee.daily_rate)}/day
+                                {#if multiBranch}· {branchName($branchState, employee.branch_id)}{/if}
                                 {#if employee.excluded_components.length}
                                     · skips {employee.excluded_components.length} column{employee.excluded_components.length > 1 ? "s" : ""}
                                 {/if}
@@ -180,6 +190,9 @@
             <Dialog.Description>Pay is days worked × daily rate. Rate changes apply to draft pay runs.</Dialog.Description>
         </Dialog.Header>
         <div class="space-y-4 py-2">
+            {#if !editing}
+                <BranchSelect id="emp-branch" bind:value={employeeBranch} />
+            {/if}
             <div class="grid grid-cols-2 gap-3">
                 <div class="space-y-1 col-span-2">
                     <Label for="emp-name">Full name</Label>
@@ -248,7 +261,7 @@
         </div>
         <Dialog.Footer>
             <Button variant="outline" onclick={() => (dialogOpen = false)}>Cancel</Button>
-            <Button onclick={save} disabled={saving || !form.full_name.trim() || form.daily_rate === ""}>
+            <Button onclick={save} disabled={saving || !form.full_name.trim() || form.daily_rate === "" || (!editing && multiBranch && !employeeBranch)}>
                 {#if saving}<Loader2 class="size-4 mr-1 animate-spin" />{/if}
                 {editing ? "Save" : "Add employee"}
             </Button>

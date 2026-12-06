@@ -5,6 +5,10 @@
     import { auth } from "$lib/stores/auth";
     import { apiFetch, apiJson } from "$lib/api";
     import { can } from "$lib/permissions";
+    import BranchSelect from "$lib/components/BranchSelect.svelte";
+    import {
+        branchName, branchPayload, branchState, loadBranches, needsBranchPick, rememberBranch,
+    } from "$lib/branches";
     import AppQuickNav from "$lib/components/AppQuickNav.svelte";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
@@ -136,6 +140,7 @@
         category: "",
         supplier_id: supplierFilter,
         paid_from: "",
+        branch_id: "",
         status: "active",
     });
 
@@ -197,6 +202,7 @@
         }
         void loadExpenses();
         void loadLookups();
+        void loadBranches();
     });
 
     function money(value: number | null | undefined) {
@@ -290,6 +296,9 @@
         return `${terminal?.name ?? `Terminal ${shift.terminal_id}`} · shift #${shift.id}`;
     }
 
+    let expenseBranch = $state("");
+    let multiBranch = $derived(needsBranchPick($branchState));
+
     function openCreate() {
         form = blankForm();
         receiptFile = null;
@@ -354,7 +363,7 @@
             return;
         }
         const payload = {
-            branch_id: shift?.branch_id ?? user?.context.branch_id ?? undefined,
+            branch_id: shift?.branch_id ?? branchPayload(expenseBranch),
             expense_date: form.expense_date,
             category: form.category,
             supplier_id: form.supplier_id ? Number(form.supplier_id) : null,
@@ -373,6 +382,7 @@
                 method: "POST",
                 body: JSON.stringify(payload),
             });
+            if (!shift) rememberBranch(expenseBranch);
             if (receiptFile) {
                 try {
                     await uploadReceipt(created.id, receiptFile);
@@ -512,9 +522,10 @@
         {/if}
 
         <form
-            class="bg-background rounded-xl border p-3 grid gap-3 sm:grid-cols-6 items-end"
+            class="bg-background rounded-xl border p-3 grid gap-3 sm:grid-cols-3 items-end {multiBranch ? 'lg:grid-cols-7' : 'lg:grid-cols-6'}"
             onsubmit={(e) => { e.preventDefault(); void loadExpenses(); }}
         >
+            <BranchSelect id="f-branch" label="Branch" allowAll bind:value={filters.branch_id} />
             <div class="space-y-1">
                 <Label for="f-start" class="text-xs">From</Label>
                 <Input id="f-start" type="date" bind:value={filters.start} />
@@ -598,6 +609,7 @@
                                     {#if expense.reference_number}· {expense.reference_number}{/if}
                                     {#if expense.items.length}· {expense.items.length} item{expense.items.length > 1 ? "s" : ""}{/if}
                                     {#if expense.recorded_by}· by {expense.recorded_by}{/if}
+                                    {#if multiBranch}· {branchName($branchState, expense.branch_id)}{/if}
                                 </p>
                             </div>
                             <div class="flex flex-col items-end gap-1 shrink-0">
@@ -643,6 +655,11 @@
         </Dialog.Header>
 
         <div class="space-y-4 py-2">
+            {#if form.paid_from === "separate"}
+                <BranchSelect id="e-branch" bind:value={expenseBranch} />
+            {:else if multiBranch}
+                <p class="text-xs text-muted-foreground">Recorded under the drawer's branch.</p>
+            {/if}
             <div class="grid gap-3 sm:grid-cols-3">
                 <div class="space-y-1">
                     <Label for="e-date">Date</Label>
@@ -810,7 +827,10 @@
 
         <Dialog.Footer>
             <Button variant="outline" onclick={() => (createOpen = false)}>Cancel</Button>
-            <Button onclick={saveExpense} disabled={saving || !(Number(form.amount) > 0)}>
+            <Button
+                onclick={saveExpense}
+                disabled={saving || !(Number(form.amount) > 0) || (multiBranch && form.paid_from === "separate" && !expenseBranch)}
+            >
                 {#if saving}<Loader2 class="size-4 mr-1 animate-spin" />{/if}
                 Save expense
             </Button>

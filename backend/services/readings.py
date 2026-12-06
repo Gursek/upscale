@@ -4,6 +4,7 @@ from datetime import datetime, date
 from models.db import db
 from models.invoice import Invoice
 from models.ejournal import XReading, ZReading
+from models.terminal import Terminal
 from models.user import User
 from services.business_time import business_day_utc_bounds, business_today, utc_now_naive
 
@@ -44,12 +45,22 @@ def _aggregate_invoices(organization_id, branch_id, start_dt, end_dt):
         if inv.payment_mode == "cash":
             totals["cash_sales"] += inv.total_amount
 
-    # invoice number range — across both active and voided (sequence is continuous)
-    all_for_numbering = sorted(invoices, key=lambda i: i.invoice_number)
+    # invoice number range — across both active and voided (sequence is continuous).
+    # Order by reset counter first, so 01-000002 comes after 00-999999.
+    all_for_numbering = sorted(invoices, key=lambda i: (i.reset_counter or 0, i.invoice_number))
     totals["starting_invoice_no"] = all_for_numbering[0].invoice_number if all_for_numbering else None
     totals["ending_invoice_no"] = all_for_numbering[-1].invoice_number if all_for_numbering else None
 
     return totals
+
+
+def _branch_reset_counter(organization_id, branch_id):
+    """Highest reset counter among the branch's terminals (0 until a series rolls over)."""
+    value = db.session.query(db.func.max(Terminal.invoice_reset_counter)).filter(
+        Terminal.organization_id == organization_id,
+        Terminal.branch_id == branch_id,
+    ).scalar()
+    return value or 0
 
 
 def generate_x_reading(user_id, membership, branch_id, shift_date=None):
@@ -84,7 +95,7 @@ def generate_x_reading(user_id, membership, branch_id, shift_date=None):
         starting_invoice_no=totals["starting_invoice_no"],
         ending_invoice_no=totals["ending_invoice_no"],
         cash_sales=totals["cash_sales"],
-        reset_counter=user.reset_counter or 0,
+        reset_counter=_branch_reset_counter(membership.organization_id, branch_id),
     )
     db.session.add(reading)
     db.session.flush()
@@ -136,7 +147,7 @@ def generate_z_reading(user_id, membership, branch_id, business_date=None):
         starting_invoice_no=totals["starting_invoice_no"],
         ending_invoice_no=totals["ending_invoice_no"],
         cash_sales=totals["cash_sales"],
-        reset_counter=user.reset_counter or 0,
+        reset_counter=_branch_reset_counter(membership.organization_id, branch_id),
     )
     db.session.add(reading)
     db.session.flush()

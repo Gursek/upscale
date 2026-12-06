@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from models.db import db
 
@@ -23,6 +24,8 @@ class Invoice(db.Model):
     request_fingerprint = db.Column(db.String(64), nullable=True)
 
     invoice_number = db.Column(db.String(6), nullable=False)
+    # Which pass of the terminal's 000001–999999 series this number is from.
+    reset_counter = db.Column(db.Integer, nullable=False, default=0, server_default="0")
     invoice_type = db.Column(db.String(10), default="cash")  # 'cash' or 'charge'
     date_time = db.Column(db.DateTime, default=datetime.utcnow)
     cashier_name = db.Column(db.String(150))
@@ -69,8 +72,36 @@ class Invoice(db.Model):
 
     items = db.relationship("InvoiceItem", backref="invoice", lazy=True)
 
+    @property
+    def display_number(self) -> str:
+        """Printed number: reset counter, then the six-digit serial."""
+        return f"{self.reset_counter or 0:02d}-{self.invoice_number}"
+
+    @property
+    def register_label(self) -> str:
+        """Number with its terminal, for registers that mix terminals."""
+        try:
+            code = json.loads(self.seller_snapshot_json or "{}").get("terminal_code")
+        except ValueError:
+            code = None
+        return f"{code} {self.display_number}" if code else self.display_number
+
     __table_args__ = (
-        db.UniqueConstraint("user_id", "invoice_number", name="uq_invoice_user_number"),
+        # One series per terminal. Invoices issued before terminals existed
+        # keep the old per-account uniqueness through the partial index.
+        db.UniqueConstraint(
+            "terminal_id", "reset_counter", "invoice_number",
+            name="uq_invoice_terminal_series",
+        ),
+        db.Index(
+            "uq_invoice_legacy_user_number",
+            "user_id",
+            "reset_counter",
+            "invoice_number",
+            unique=True,
+            postgresql_where=db.text("terminal_id IS NULL"),
+            sqlite_where=db.text("terminal_id IS NULL"),
+        ),
         db.UniqueConstraint("id", "organization_id", name="uq_invoice_id_org"),
         db.Index(
             "ix_invoices_org_branch_date_time",

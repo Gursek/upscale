@@ -51,7 +51,8 @@ class User(db.Model):
     sells_veggies = db.Column(db.Boolean, default=False)
     onboarding_completed = db.Column(db.Boolean, default=False)
 
-    # Sequential invoice numbering per BIR requirements
+    # Legacy account-wide invoice counter, frozen since per-terminal
+    # numbering (see Terminal.next_invoice_number). Kept for the downgrade.
     last_invoice_number = db.Column(db.Integer, default=0)
 
     password_reset_otp_hash = db.Column(db.String(255))
@@ -88,10 +89,3 @@ class User(db.Model):
         """Name recorded as cashier/actor on documents and audit entries."""
         return self.display_name or self.username or self.email or f"user-{self.id}"
 
-    def next_invoice_number(self):
-        """Returns zero-padded 6-digit invoice number and increments counter."""
-        if self.last_invoice_number >= 999999:
-            self.last_invoice_number = 0
-            self.reset_counter = (self.reset_counter or 0) + 1
-        self.last_invoice_number += 1
-        return str(self.last_invoice_number).zfill(6)

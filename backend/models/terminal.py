@@ -26,6 +26,15 @@ class Terminal(db.Model):
     installation_identifier = db.Column(db.String(100), unique=True)
     status = db.Column(db.String(20), nullable=False, default="active")
     last_seen_at = db.Column(db.DateTime(timezone=True))
+    # Each terminal keeps its own invoice series (RMO 24-2023: one sequence
+    # per machine). The pair (invoice_reset_counter, last_invoice_number)
+    # names the last invoice this terminal issued.
+    last_invoice_number = db.Column(
+        db.Integer, nullable=False, default=0, server_default="0"
+    )
+    invoice_reset_counter = db.Column(
+        db.Integer, nullable=False, default=0, server_default="0"
+    )
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at = db.Column(
         db.DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
@@ -65,4 +74,26 @@ class Terminal(db.Model):
             "status IN ('active', 'inactive', 'retired')",
             name="ck_terminal_status",
         ),
+        db.CheckConstraint(
+            "last_invoice_number BETWEEN 0 AND 999999",
+            name="ck_terminal_last_invoice_number",
+        ),
     )
+
+    def next_invoice_number(self):
+        """Advance this terminal's series; returns (reset_counter, "000123").
+
+        Lock the row first (SELECT ... FOR UPDATE) so two sales on the same
+        terminal can never take the same number. After 999999 the series
+        starts again at 000001 under the next reset counter.
+        """
+        if (self.last_invoice_number or 0) >= 999999:
+            self.last_invoice_number = 0
+            self.invoice_reset_counter = (self.invoice_reset_counter or 0) + 1
+        self.last_invoice_number = (self.last_invoice_number or 0) + 1
+        return self.invoice_reset_counter or 0, str(self.last_invoice_number).zfill(6)
+
+    def active_registration(self):
+        return next(
+            (r for r in self.machine_registrations if r.status == "active"), None
+        )

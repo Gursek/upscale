@@ -1,4 +1,3 @@
-import hashlib
 from datetime import datetime
 from io import BytesIO
 
@@ -11,8 +10,11 @@ from openpyxl.utils import get_column_letter
 from models.audit_log import AuditLog
 from models.terminal import Terminal
 from models.user import User
-from services.compliance import add_audit_event, canonical_json, compliance_readiness
+from services.compliance import add_audit_event, compliance_readiness
 from services.ejournal import verify_saved_journals
+from services.integrity import (
+    check_organization, ensure_recent_run, run_to_dict, verify_audit_chain,
+)
 from models.db import db
 from services.business_time import business_day_utc_bounds, to_business_datetime
 from services.rbac import permission_required, roles_required
@@ -56,47 +58,9 @@ def readiness():
 @jwt_required()
 @permission_required("compliance")
 def audit_integrity():
-    membership = current_membership()
-    entries = AuditLog.query.filter_by(
-        organization_id=membership.organization_id
-    ).order_by(AuditLog.id).all()
-    previous_hash = None
-    checked = 0
-    for entry in entries:
-        if not entry.event_hash:
-            continue
-        payload = {
-            "user_id": entry.user_id,
-            "entity_type": entry.entity_type,
-            "entity_id": entry.entity_id,
-            "action": entry.action,
-            "actor": entry.actor,
-            "terminal_id": entry.terminal_id,
-            "before": (
-                __import__("json").loads(entry.before_state)
-                if entry.before_state
-                else None
-            ),
-            "after": (
-                __import__("json").loads(entry.after_state)
-                if entry.after_state
-                else None
-            ),
-            "created_at": entry.created_at,
-            "previous_hash": entry.previous_hash,
-        }
-        expected = hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
-        if entry.previous_hash != previous_hash or entry.event_hash != expected:
-            _record_check("audit_log", {"valid": False, "failed_event_id": entry.id})
-            return jsonify({
-                "valid": False,
-                "failed_event_id": entry.id,
-                "checked_events": checked,
-            }), 409
-        previous_hash = entry.event_hash
-        checked += 1
-    _record_check("audit_log", {"valid": True, "checked_events": checked})
-    return jsonify({"valid": True, "checked_events": checked}), 200
+    result = verify_audit_chain(current_membership().organization_id)
+    _record_check("audit_log", result)
+    return jsonify(result), 200 if result["valid"] else 409
 
 
 def _record_check(subject, result):
@@ -124,6 +88,31 @@ def ejournal_integrity():
         "problem_count": len(result["problems"]),
     })
     return jsonify(result), 200 if result["valid"] else 409
+
+
+@compliance_bp.route("/integrity-status", methods=["GET"])
+@jwt_required()
+@permission_required("compliance", "reports")
+def integrity_status():
+    """Latest integrity check run; runs one first if the last is over a day old."""
+    run = ensure_recent_run(current_membership().organization_id)
+    return jsonify({"last_run": run_to_dict(run)}), 200
+
+
+@compliance_bp.route("/integrity-checks", methods=["POST"])
+@jwt_required()
+@permission_required("compliance", "reports")
+def run_integrity_checks_now():
+    """"Check now": run both checks for this organization and keep the result."""
+    membership = current_membership()
+    run = check_organization(membership.organization_id, "manual", membership_id=membership.id)
+    result = run_to_dict(run)
+    _record_check("all", {
+        "valid": result["valid"],
+        "run_id": run.id,
+        "problem_count": len(result["problems"]),
+    })
+    return jsonify({"last_run": result}), 201
 
 
 @compliance_bp.route("/audit-log/export", methods=["GET"])

@@ -173,6 +173,16 @@ def create_app(test_config=None):
                         ))
                 db.session.commit()
 
+    @app.cli.command("integrity-check")
+    def integrity_check_command():
+        """Run the daily record integrity checks now (same as the schedule)."""
+        from services.integrity import run_scheduled_checks
+
+        counts = run_scheduled_checks()
+        print(f"Integrity checks: {counts}")
+        if counts["failed"] or counts["errors"]:
+            raise SystemExit(1)
+
     return app
 
 if __name__ == "__main__":

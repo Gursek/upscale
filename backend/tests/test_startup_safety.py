@@ -159,25 +159,6 @@ def test_development_can_use_the_sqlite_fallback():
         })
 
     assert app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite:///")
-    assert app.config["CHECKOUT_CONTRACT_MODE"] == "compat"
-
-
-def test_checkout_contract_mode_rejects_invalid_values():
-    with patch.dict(os.environ, {
-        "FLASK_ENV": "test",
-        "AUTO_CREATE_DB": "false",
-        "CHECKOUT_CONTRACT_MODE": "ambiguous",
-    }, clear=True):
-        with pytest.raises(
-            RuntimeError,
-            match="CHECKOUT_CONTRACT_MODE must be either 'compat' or 'strict'",
-        ):
-            create_app({
-                "TESTING": True,
-                "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
-                "SECRET_KEY": "test-app-secret-that-is-at-least-32-bytes",
-                "JWT_SECRET_KEY": "test-jwt-secret-that-is-at-least-32-bytes",
-            })
 
 
 def test_production_accepts_an_explicit_database_url():

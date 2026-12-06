@@ -89,7 +89,13 @@ direct/session URLs, missing allowlists, mismatches, and the port guard.
 
 ## RELEASE-001 — Coordinate the strict checkout-contract deployment
 
-- **Status:** Implemented locally — release blocker pending coordinated rollout
+- **Status:** Completed 2026-12-06
+- **Resolution:** The deployed frontend has sent all three identity fields since
+  the rollout; Supabase shows no invoice without `client_transaction_id` after
+  August 2026, and there are no live users yet. The compatibility path and the
+  `CHECKOUT_CONTRACT_MODE` setting were removed, so every checkout uses the
+  strict contract and a request without the full identity is refused with
+  HTTP 400. The Render `CHECKOUT_CONTRACT_MODE` variable is no longer read.
 - **Reason:** Render and Vercel deploy independently. The strict backend now
   requires `cashier_shift_id`, `client_transaction_id`, and
   `client_captured_at`; the currently deployed frontend does not send them. A

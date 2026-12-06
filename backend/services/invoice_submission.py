@@ -6,41 +6,10 @@ from uuid import UUID
 from services.compliance import canonical_json
 
 
-CHECKOUT_IDENTITY_FIELDS = (
-    "cashier_shift_id",
-    "client_transaction_id",
-    "client_captured_at",
-)
-
-
 class InvoiceSubmissionError(ValueError):
     def __init__(self, message: str, code: str):
         super().__init__(message)
         self.code = code
-
-
-def resolve_checkout_contract(data: dict, configured_mode: str) -> str:
-    """Choose the strict or temporary legacy checkout contract.
-
-    Compatibility mode accepts only the two unambiguous shapes: all identity
-    fields use the strict contract, while no identity fields use the temporary
-    legacy path. A partial identity is always rejected instead of inferred.
-    """
-    if configured_mode == "strict" or not isinstance(data, dict):
-        return "strict"
-
-    present = [field for field in CHECKOUT_IDENTITY_FIELDS if field in data]
-    if not present:
-        return "legacy"
-    if len(present) == len(CHECKOUT_IDENTITY_FIELDS):
-        return "strict"
-
-    raise InvoiceSubmissionError(
-        "Checkout identity must include all of cashier_shift_id, "
-        "client_transaction_id, and client_captured_at, or none while "
-        "compatibility mode is enabled",
-        "PARTIAL_CHECKOUT_IDENTITY",
-    )
 
 
 def _required_integer(data: dict, field: str) -> int:

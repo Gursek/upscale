@@ -93,6 +93,15 @@ class XReading(db.Model):
     cash_sales = db.Column(db.Numeric(14, 2), default=0)
     reset_counter = db.Column(db.Integer, default=0)
 
+    # Supplementary documents issued on this terminal in the period.
+    void_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    starting_void_no = db.Column(db.String(9))
+    ending_void_no = db.Column(db.String(9))
+    return_count = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    return_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    starting_return_no = db.Column(db.String(9))
+    ending_return_no = db.Column(db.String(9))
+
     __table_args__ = (
         db.ForeignKeyConstraint(
             ["branch_id", "organization_id"],
@@ -159,6 +168,15 @@ class ZReading(db.Model):
     ending_invoice_no = db.Column(db.String(6))
     cash_sales = db.Column(db.Numeric(14, 2), default=0)
     reset_counter = db.Column(db.Integer, default=0)
+
+    # Supplementary documents issued on this terminal in the period.
+    void_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    starting_void_no = db.Column(db.String(9))
+    ending_void_no = db.Column(db.String(9))
+    return_count = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    return_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    starting_return_no = db.Column(db.String(9))
+    ending_return_no = db.Column(db.String(9))
 
     __table_args__ = (
         # One Z-Reading per terminal per business date. Readings from before

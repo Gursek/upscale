@@ -35,6 +35,11 @@ class Terminal(db.Model):
     invoice_reset_counter = db.Column(
         db.Integer, nullable=False, default=0, server_default="0"
     )
+    # Void slips and return slips have series of their own on each terminal.
+    last_void_number = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    void_reset_counter = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    last_return_number = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    return_reset_counter = db.Column(db.Integer, nullable=False, default=0, server_default="0")
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at = db.Column(
         db.DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
@@ -80,6 +85,21 @@ class Terminal(db.Model):
         ),
     )
 
+    def _advance(self, number_attr, reset_attr):
+        if (getattr(self, number_attr) or 0) >= 999999:
+            setattr(self, number_attr, 0)
+            setattr(self, reset_attr, (getattr(self, reset_attr) or 0) + 1)
+        setattr(self, number_attr, (getattr(self, number_attr) or 0) + 1)
+        return getattr(self, reset_attr) or 0, str(getattr(self, number_attr)).zfill(6)
+
+    def next_void_number(self):
+        """Next void slip number; lock the terminal row first."""
+        return self._advance("last_void_number", "void_reset_counter")
+
+    def next_return_number(self):
+        """Next return slip number; lock the terminal row first."""
+        return self._advance("last_return_number", "return_reset_counter")
+
     def next_invoice_number(self):
         """Advance this terminal's series; returns (reset_counter, "000123").
 
@@ -87,11 +107,7 @@ class Terminal(db.Model):
         terminal can never take the same number. After 999999 the series
         starts again at 000001 under the next reset counter.
         """
-        if (self.last_invoice_number or 0) >= 999999:
-            self.last_invoice_number = 0
-            self.invoice_reset_counter = (self.invoice_reset_counter or 0) + 1
-        self.last_invoice_number = (self.last_invoice_number or 0) + 1
-        return self.invoice_reset_counter or 0, str(self.last_invoice_number).zfill(6)
+        return self._advance("last_invoice_number", "invoice_reset_counter")
 
     def active_registration(self):
         return next(

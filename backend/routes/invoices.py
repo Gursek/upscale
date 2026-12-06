@@ -19,6 +19,14 @@ from models.invoice import Invoice, InvoiceItem
 from models.user import User
 from models.ejournal import EJournalEntry
 from services.readings import closing_z_reading
+from services.sales_documents import (
+    issue_void_document,
+    return_document_to_dict,
+    returned_quantities,
+    void_document_to_dict,
+)
+from models.sales_document import ReturnDocument, VoidDocument
+from services.slip_html import void_slip_html
 from models.cashier_shift import CashierShift
 from models.terminal import Terminal
 from services.tax import resolve_tax_classification, compute_invoice_totals
@@ -241,6 +249,7 @@ def _invoice_to_dict(inv: Invoice) -> dict:
         "last_reprinted_at": to_business_iso(inv.last_reprinted_at),
         "items": [
             {
+                "id": item.id,
                 "product_id": item.product_id,
                 "description": item.description,
                 "quantity": float(item.quantity),
@@ -251,6 +260,20 @@ def _invoice_to_dict(inv: Invoice) -> dict:
             for item in inv.items
         ],
     }
+
+
+def _invoice_detail(inv: Invoice) -> dict:
+    """Invoice with its void slip, return slips and what is still returnable."""
+    data = _invoice_to_dict(inv)
+    void_document = VoidDocument.query.filter_by(invoice_id=inv.id).first()
+    returns = ReturnDocument.query.filter_by(invoice_id=inv.id).order_by(ReturnDocument.id).all()
+    returned = returned_quantities(inv.id)
+    data["void_document"] = void_document_to_dict(void_document) if void_document else None
+    data["returns"] = [return_document_to_dict(document) for document in returns]
+    data["refunded_total"] = float(sum((document.refund_amount for document in returns), 0))
+    for item in data["items"]:
+        item["returned_quantity"] = float(returned.get(item["id"], 0))
+    return data
 
 
 @invoices_bp.route("/", methods=["POST"])
@@ -808,7 +831,7 @@ def get_invoice(invoice_id):
         return jsonify({"error": str(exc)}), exc.status_code
     if not invoice:
         return jsonify({"error": "Invoice not found"}), 404
-    return jsonify(_invoice_to_dict(invoice)), 200
+    return jsonify(_invoice_detail(invoice)), 200
 
 
 @invoices_bp.route("/<int:invoice_id>/void", methods=["POST"])
@@ -832,6 +855,11 @@ def void_invoice(invoice_id):
 
     if invoice.status == "voided":
         return jsonify({"error": "Invoice already voided"}), 409
+    if returned_quantities(invoice.id):
+        return jsonify({
+            "error": "Items from this sale have been returned. Process a return for "
+                     "the rest instead of voiding it."
+        }), 409
     invoice_business_date = to_business_iso(invoice.date_time)[:10]
     existing_z = closing_z_reading(
         membership.organization_id,
@@ -896,6 +924,9 @@ def void_invoice(invoice_id):
     invoice.voided_at = voided_at.replace(tzinfo=None)
     invoice.voided_reason = reason
     invoice.voided_by = acting_user().actor_label
+    void_document = issue_void_document(
+        invoice, user, membership, reason, acting_user().actor_label
+    )
 
     adjustment = append_post_close_void_adjustment(
         invoice=invoice,
@@ -927,7 +958,12 @@ def void_invoice(invoice_id):
         entry_date=business_today(user.business_day_cutoff),
         entry_type="void",
         reference_id=invoice.id,
-        snapshot_json=canonical_json(_invoice_to_dict(invoice)),
+        snapshot_json=canonical_json({
+            **_invoice_to_dict(invoice),
+            "void_document": (
+                void_document_to_dict(void_document) if void_document else None
+            ),
+        }),
     ))
     add_audit_event(
         user_id=user_id,
@@ -944,7 +980,8 @@ def void_invoice(invoice_id):
     db.session.commit()
     return jsonify({
         "message": "Invoice voided",
-        "invoice": _invoice_to_dict(invoice),
+        "invoice": _invoice_detail(invoice),
+        "void_document": void_document_to_dict(void_document) if void_document else None,
         "shift_adjustment": (
             adjustment_to_dict(adjustment) if adjustment else None
         ),
@@ -1053,6 +1090,20 @@ def print_invoice(invoice_id):
     if not invoice:
         return jsonify({"error": "Invoice not found"}), 404
     return Response(_invoice_html(invoice, False), mimetype="text/html")
+
+
+@invoices_bp.route("/<int:invoice_id>/void-slip", methods=["GET"])
+@jwt_required()
+@permission_required("pos", "invoices")
+def print_void_slip(invoice_id):
+    try:
+        invoice = _invoice_query(request.args.get("branch_id")).filter_by(id=invoice_id).first()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    document = VoidDocument.query.filter_by(invoice_id=invoice.id).first() if invoice else None
+    if not document:
+        return jsonify({"error": "No void slip for this invoice"}), 404
+    return Response(void_slip_html(document, invoice), mimetype="text/html")
 
 
 @invoices_bp.route("/<int:invoice_id>/reprint", methods=["POST"])

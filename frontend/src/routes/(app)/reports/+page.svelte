@@ -243,6 +243,13 @@
                         >
                             <Download /> Export Excel
                         </Button>
+                        <Button
+                            variant="outline"
+                            title="Returns and refunds recorded on this date"
+                            onclick={() => downloadFile(`/returns/export?date=${selectedDate}`, `returns-${selectedDate}.xlsx`)}
+                        >
+                            <Download /> Returns report
+                        </Button>
                     </section>
 
                     <section class="bg-background border rounded-xl overflow-hidden">
@@ -346,6 +353,11 @@
                                                         <div><p class="text-muted-foreground text-xs">Net Total</p><p class="font-medium">{money(reading.net_total)}</p></div>
                                                         <div><p class="text-muted-foreground text-xs">Voids</p><p class="font-medium">{reading.void_count}</p></div>
                                                         <div><p class="text-muted-foreground text-xs">Invoice Range</p><p class="font-medium">{reading.starting_invoice_no ?? "-"} to {reading.ending_invoice_no ?? "-"}</p></div>
+                                                        <div><p class="text-muted-foreground text-xs">Voided</p><p class="font-medium">{money(reading.void_amount)}</p></div>
+                                                        <div><p class="text-muted-foreground text-xs">Void Slips</p><p class="font-medium">{reading.starting_void_no ?? "-"} to {reading.ending_void_no ?? "-"}</p></div>
+                                                        <div><p class="text-muted-foreground text-xs">Returns ({reading.return_count})</p><p class="font-medium">{money(reading.return_amount)}</p></div>
+                                                        <div><p class="text-muted-foreground text-xs">Return Slips</p><p class="font-medium">{reading.starting_return_no ?? "-"} to {reading.ending_return_no ?? "-"}</p></div>
+                                                        <div><p class="text-muted-foreground text-xs">Net after Returns</p><p class="font-medium">{money(reading.net_sales_after_returns)}</p></div>
                                                     </div>
                                                 </Table.Cell>
                                             </Table.Row>
@@ -416,6 +428,9 @@
                                                     <div><p class="text-xs text-muted-foreground">VATable</p><p>{money(reading.vatable_sales)}</p></div>
                                                     <div><p class="text-xs text-muted-foreground">SSPT Sales</p><p>{money(reading.sspt_sales)}</p></div>
                                                     <div><p class="text-xs text-muted-foreground">Discounts</p><p>{money(reading.discount_amount)}</p></div>
+                                                    <div><p class="text-xs text-muted-foreground">Voided</p><p>{money(reading.void_amount)}</p></div>
+                                                    <div><p class="text-xs text-muted-foreground">Returns ({reading.return_count})</p><p>{money(reading.return_amount)}</p></div>
+                                                    <div><p class="text-xs text-muted-foreground">Return Slips</p><p>{reading.starting_return_no ?? "-"} to {reading.ending_return_no ?? "-"}</p></div>
                                                 </div>
                                             </Table.Cell></Table.Row>
                                         {/if}

@@ -1,5 +1,10 @@
 import { belongsToSessionContext, sessionContextFromToken } from "$lib/session-context";
-import { classifySyncResponse } from "$lib/offline-sync-policy";
+import {
+	awaitingHandOver,
+	classifySyncResponse,
+	salesWaitingForShift,
+	shouldHandOver,
+} from "$lib/offline-sync-policy";
 
 export type QueueStatus =
 	| "pending_sync"
@@ -29,7 +34,8 @@ export type QueueSyncOutcome = {
 		| "confirmed"
 		| "idempotent_recovered"
 		| "needs_manager_review"
-		| "transient_retry";
+		| "transient_retry"
+		| "handed_to_manager";
 	queuedRequestId: number;
 	clientTransactionId: string | null;
 	message: string;
@@ -247,6 +253,81 @@ function responseError(response: Response, data: Record<string, any>) {
 	};
 }
 
+/** Sales on this device (any signed-in member) that would sync into the shift. */
+export async function getSalesWaitingForShift(shiftId: number): Promise<QueuedRequest[]> {
+	if (!isBrowser()) return [];
+	return salesWaitingForShift(await getAllQueuedRequests(), shiftId);
+}
+
+/**
+ * Give a sale the server refused for good (shift or day closed) to the server's
+ * late-sales list, where a manager records or discards it. Returns false if it
+ * should stay queued and be tried again later.
+ */
+async function handOverLateSale(
+	apiBase: string,
+	token: string | null,
+	queued: QueuedRequest,
+	context: { organizationId: number; membershipId: number },
+	refusal: { message: string; code: string },
+): Promise<boolean> {
+	let response: Response;
+	try {
+		response = await fetch(`${apiBase}/late-sales/`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				...(token ? { Authorization: `Bearer ${token}` } : {}),
+			},
+			body: queued.body,
+		});
+	} catch {
+		await updateQueuedRequest({
+			...queued,
+			status: "needs_manager_review",
+			lastError: `${refusal.message} It will be handed to a manager when the connection is back.`,
+			lastErrorCode: refusal.code,
+			lastAttemptAt: Date.now(),
+		});
+		return false;
+	}
+	const data = await responsePayload(response);
+	if (response.ok) {
+		await removeQueuedRequest(queued.id!);
+		const recorded = data.status === "already_recorded" ? data.invoice : null;
+		notifySyncOutcome({
+			type: recorded ? "idempotent_recovered" : "handed_to_manager",
+			queuedRequestId: queued.id!,
+			clientTransactionId: queued.clientTransactionId ?? null,
+			organizationId: context.organizationId,
+			membershipId: context.membershipId,
+			message: recorded
+				? `This sale was already recorded as invoice ${recorded.display_invoice_number ?? recorded.invoice_number}.`
+				: refusal.code === "TERMINAL_DAY_CLOSED"
+					? "A sale rung up offline arrived after this terminal's Z-Reading. It was sent to managers to record late."
+					: "A sale rung up offline arrived after its shift closed. It was sent to managers to record late.",
+			errorCode: refusal.code,
+			invoice: recorded,
+		});
+		return true;
+	}
+	if (data.code === "SALE_CAN_SYNC") {
+		// The shift or day was reopened in the meantime: sync it normally.
+		await updateQueuedRequest({ ...queued, status: "pending_sync", lastError: null, lastErrorCode: null });
+		return false;
+	}
+	const failure = responseError(response, data);
+	await updateQueuedRequest({
+		...queued,
+		status: "needs_manager_review",
+		// Keep the refusal code while the hand-over itself may succeed later.
+		lastError: `${refusal.message} Handing it to managers failed: ${failure.message}`,
+		lastErrorCode: response.status >= 500 || response.status === 429 ? refusal.code : failure.code,
+		lastAttemptAt: Date.now(),
+	});
+	return false;
+}
+
 export async function drainOfflineQueue(apiBase: string, token: string | null) {
 	const context = sessionContextFromToken(token);
 	if (!isBrowser() || draining || !navigator.onLine || !context) return;
@@ -268,6 +349,13 @@ export async function drainOfflineQueue(apiBase: string, token: string | null) {
 				continue;
 			}
 			if (!belongsToSessionContext(queued, context)) continue;
+			if (awaitingHandOver(queued)) {
+				await handOverLateSale(apiBase, token, queued, context, {
+					message: queued.lastError ?? "The sale's shift or day has closed.",
+					code: queued.lastErrorCode!,
+				});
+				continue;
+			}
 			if (queued.status === "needs_manager_review") continue;
 			try {
 				const response = await fetch(`${apiBase}${queued.url}`, {
@@ -320,6 +408,10 @@ export async function drainOfflineQueue(apiBase: string, token: string | null) {
 				}
 
 				const failure = responseError(response, data);
+				if (shouldHandOver(response.status, data)) {
+					await handOverLateSale(apiBase, token, queued, context, failure);
+					continue;
+				}
 				const transient = responseClass === "transient_retry";
 				await updateQueuedRequest({
 					...queued,

@@ -4,6 +4,9 @@
     import { auth } from "$lib/stores/auth";
     import { apiJson } from "$lib/api";
     import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import LateSalesPanel from "$lib/components/LateSalesPanel.svelte";
+    import { getSalesWaitingForShift } from "$lib/offline-queue";
+    import { can } from "$lib/permissions";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
     import { Label } from "$lib/components/ui/label";
@@ -36,6 +39,10 @@
         counted_cash: number | null;
         cash_variance: number | null;
         notes: string | null;
+        reconciliation?: {
+            adjustment_count: number;
+            reconciled_cash_variance: number | null;
+        };
     };
 
     let user = $derived($auth);
@@ -156,6 +163,15 @@
             flash("Enter a valid counted cash amount", true);
             return;
         }
+        const waiting = await getSalesWaitingForShift(shift.id);
+        if (waiting.length) {
+            flash(
+                `${waiting.length} ${waiting.length === 1 ? "sale" : "sales"} rung up on this device for this shift ${waiting.length === 1 ? "is" : "are"} still waiting to sync. ` +
+                "Reconnect and let the POS finish syncing before closing the shift, or the drawer count will miss them.",
+                true,
+            );
+            return;
+        }
         closingShiftId = shift.id;
         error = "";
         try {
@@ -194,6 +210,9 @@
     {/if}
 
     <main class="mx-auto max-w-6xl space-y-5 p-4 pb-24">
+        {#if can(user, "sales.late")}
+            <LateSalesPanel {terminals} onresolved={() => loadShiftData(false)} />
+        {/if}
         <section class="rounded-2xl border bg-background p-5 shadow-sm">
             <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <div class="flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
@@ -328,7 +347,7 @@
                             <div><p class="font-medium">{terminal?.name ?? `Terminal ${shift.terminal_id}`}</p><p class="text-xs text-muted-foreground">Closed {formatDateTime(shift.closed_at)}</p></div>
                             <div><p class="text-xs text-muted-foreground">Expected</p><p class="font-medium">{money(shift.expected_cash)}</p>{#if shift.drawer_payouts > 0}<p class="text-xs text-muted-foreground">after {money(shift.drawer_payouts)} payouts</p>{/if}</div>
                             <div><p class="text-xs text-muted-foreground">Counted</p><p class="font-medium">{money(shift.counted_cash)}</p></div>
-                            <div><p class="text-xs text-muted-foreground">Variance</p><p class="font-medium {Number(shift.cash_variance) < 0 ? 'text-destructive' : ''}">{money(shift.cash_variance)}</p></div>
+                            <div><p class="text-xs text-muted-foreground">Variance</p><p class="font-medium {Number(shift.cash_variance) < 0 ? 'text-destructive' : ''}">{money(shift.cash_variance)}</p>{#if shift.reconciliation?.adjustment_count}<p class="text-xs text-muted-foreground">{money(shift.reconciliation.reconciled_cash_variance)} after {shift.reconciliation.adjustment_count} later {shift.reconciliation.adjustment_count === 1 ? "change" : "changes"}</p>{/if}</div>
                             <div><p class="text-xs text-muted-foreground">Approved by</p><p class="font-medium">#{shift.closed_by_membership_id}</p></div>
                         </article>
                     {/each}

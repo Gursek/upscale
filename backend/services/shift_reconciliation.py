@@ -152,3 +152,55 @@ def append_post_close_void_adjustment(
     )
     db.session.add(adjustment)
     return adjustment
+
+
+def append_late_sale_adjustment(*, invoice, shift, membership, late_sale, occurred_at):
+    """Cash from a late-recorded sale was already in the closed shift's drawer.
+
+    The invoice is issued after the shift closed (possibly on another
+    terminal), so the shift's at-close expected cash never included it. This
+    adds the cash back to that shift's reconciled figures.
+    """
+    if not shift or shift.status != "closed":
+        return None
+    amount_delta = (
+        _money(invoice.total_amount) if invoice.payment_mode == "cash" else Decimal("0.00")
+    )
+    reason = (
+        f"Offline sale rung up {late_sale.client_captured_at.isoformat()} recorded late "
+        f"as invoice {invoice.invoice_number}"
+    )
+    snapshot = {
+        "source_event": "late_sale",
+        "late_sale_id": late_sale.id,
+        "source_invoice_id": invoice.id,
+        "invoice_terminal_id": invoice.terminal_id,
+        "invoice_number": invoice.invoice_number,
+        "payment_mode": invoice.payment_mode,
+        "invoice_total": str(_money(invoice.total_amount)),
+        "amount_delta": str(amount_delta),
+        "client_captured_at": late_sale.client_captured_at,
+        "occurred_at": occurred_at,
+        "shift_close_snapshot": {
+            "closed_at": shift.closed_at,
+            "expected_cash": str(_money(shift.expected_cash)),
+            "counted_cash": str(_money(shift.counted_cash)),
+            "cash_variance": str(_money(shift.cash_variance)),
+        },
+    }
+    adjustment = CashierShiftAdjustment(
+        organization_id=shift.organization_id,
+        branch_id=shift.branch_id,
+        terminal_id=shift.terminal_id,
+        cashier_shift_id=shift.id,
+        created_by_membership_id=membership.id,
+        source_invoice_id=invoice.id,
+        adjustment_type="late_sale",
+        source_event_key=f"invoice:late_sale:{invoice.id}",
+        amount_delta=amount_delta,
+        reason=reason,
+        occurred_at=occurred_at,
+        snapshot_json=canonical_json(snapshot),
+    )
+    db.session.add(adjustment)
+    return adjustment

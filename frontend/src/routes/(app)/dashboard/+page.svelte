@@ -29,6 +29,7 @@
     let online = $state(true);
     let chartRange = $state<"hours" | "days" | "months">("days");
     let user = $derived($auth);
+    let lateSaleCount = $state(0);
     let maxDailySales = $derived(
         Math.max(1, ...(dashboard?.sales_series ?? []).map((point: any) => point.total))
     );
@@ -90,6 +91,11 @@
             onboardingOpen = !currentUser.onboarding_completed;
             tutorialOpen = currentUser.onboarding_completed && localStorage.getItem("upscale_dashboard_tutorial_seen") !== "true";
             dashboard = await apiJson<any>(`/dashboard/?range=${chartRange}`);
+            if (can(currentUser, "sales.late")) {
+                apiJson<any[]>("/late-sales/")
+                    .then((rows) => lateSaleCount = rows.length)
+                    .catch(() => lateSaleCount = 0);
+            }
         } catch (e: any) {
             error = e.message || "Failed to load dashboard";
         } finally {
@@ -204,6 +210,12 @@
             </div>
         {:else if dashboard}
             {#if can(user, "compliance", "reports")}<IntegrityStatus />{/if}
+            {#if lateSaleCount > 0}
+                <button class="w-full rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left text-sm text-amber-900 hover:bg-amber-500/15" onclick={() => goto("/shifts")}>
+                    <span class="font-medium">{lateSaleCount} offline {lateSaleCount === 1 ? "sale arrived" : "sales arrived"} after the shift closed.</span>
+                    Open Cashier Shifts to record {lateSaleCount === 1 ? "it" : "them"} →
+                </button>
+            {/if}
             <section data-tour="dashboard-summary" class="grid grid-cols-2 lg:grid-cols-4 gap-3" aria-label="Today's summary">
                 <div class="bg-background rounded-xl border p-4">
                     <PhilippinePeso class="size-5 text-primary mb-3" />

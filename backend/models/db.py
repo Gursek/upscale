@@ -19,3 +19,4 @@ from models.audit_log import AuditLog
 from models.scale_reading import ScaleReading
 from models.sales_document import VoidDocument, ReturnDocument, ReturnLine
 from models.integrity_check import IntegrityCheckRun
+from models.late_sale import LateSale

@@ -18,6 +18,7 @@ from models.product import Product
 from models.invoice import Invoice, InvoiceItem
 from models.user import User
 from models.ejournal import EJournalEntry
+from models.late_sale import LateSale
 from services.readings import closing_z_reading
 from services.sales_documents import (
     issue_void_document,
@@ -271,9 +272,247 @@ def _invoice_detail(inv: Invoice) -> dict:
     data["void_document"] = void_document_to_dict(void_document) if void_document else None
     data["returns"] = [return_document_to_dict(document) for document in returns]
     data["refunded_total"] = float(sum((document.refund_amount for document in returns), 0))
+    late = LateSale.query.filter_by(invoice_id=inv.id).first()
+    data["late_entry"] = {
+        "late_sale_id": late.id,
+        "rung_up_at": (
+            late.client_captured_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            if late.client_captured_at.tzinfo else late.client_captured_at.isoformat() + "Z"
+        ),
+        "original_terminal_id": late.terminal_id,
+        "original_cashier_shift_id": late.cashier_shift_id,
+    } if late else None
     for item in data["items"]:
         item["returned_quantity"] = float(returned.get(item["id"], 0))
     return data
+
+
+class InvoiceIssueError(ValueError):
+    def __init__(self, message, status_code):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _issue_invoice(
+    *, user, organization_id, branch_id, terminal_id, cashier_shift_id,
+    submission, data, created_by_membership_id, cashier_label, late_entry=None,
+):
+    """Price, number and record one sale; the caller commits.
+
+    Shared by checkout and by recording a late (offline) sale. Raises
+    InvoiceIssueError for a sale that can't be issued, and IntegrityError if
+    the same client transaction was recorded concurrently.
+    """
+    user_id = user.id
+    cart = submission["items"]
+
+    # --- Step 1: validate stock + resolve line items ---
+    quantities_by_product = {}
+    for entry in cart:
+        try:
+            product_id = int(entry["product_id"])
+            quantity = Decimal(str(entry["quantity"]))
+        except (KeyError, TypeError, ValueError):
+            raise InvoiceIssueError("Invalid cart item", 400)
+        quantities_by_product[product_id] = quantities_by_product.get(product_id, Decimal("0")) + quantity
+
+    line_items = []
+    products_to_update = []
+
+    for product_id, qty in quantities_by_product.items():
+        record = (
+            db.session.query(Product, BranchProduct)
+            .join(
+                BranchProduct,
+                (BranchProduct.product_id == Product.id)
+                & (BranchProduct.organization_id == Product.organization_id),
+            )
+            .filter(
+                Product.id == product_id,
+                Product.organization_id == organization_id,
+                BranchProduct.branch_id == branch_id,
+                BranchProduct.is_archived.is_(False),
+                BranchProduct.is_active.is_(True),
+            )
+            .with_for_update()
+            .first()
+        )
+        if not record:
+            raise InvoiceIssueError(f"Product {product_id} not found", 404)
+        product, branch_product = record
+
+        if qty <= 0:
+            raise InvoiceIssueError("Quantity must be greater than zero", 400)
+
+        if branch_product.stock_quantity < qty:
+            raise InvoiceIssueError(
+                f"Insufficient stock for {product.name}. Available: {branch_product.stock_quantity}{product.unit}",
+                400,
+            )
+
+        unit_cost = Decimal(str(product.price))
+        line_total = (unit_cost * qty).quantize(Decimal("0.01"))
+        tax_cls = resolve_tax_classification(product.tax_classification, user.vat_status)
+
+        line_items.append({
+            "product_id": product.id,
+            "description": product.name + (f" ({product.cut_type})" if product.cut_type else ""),
+            "quantity": qty,
+            "unit_cost": unit_cost,
+            "line_total": line_total,
+            "tax_line_classification": tax_cls,
+        })
+        products_to_update.append((product, branch_product, qty))
+
+    # --- Step 2: compute totals ---
+    totals = compute_invoice_totals(
+        [{"line_total": li["line_total"], "tax_line_classification": li["tax_line_classification"]} for li in line_items],
+        user.vat_status,
+    )
+
+    discount_type = data.get("discount_type") or None
+    try:
+        discount = compute_statutory_discount(
+            discount_type,
+            totals["subtotal"],
+            totals["vatable_sales"],
+            totals["vat_amount"],
+        )
+    except ValueError:
+        raise InvoiceIssueError("Select a valid statutory discount type", 400)
+
+    if discount["discount_type"]:
+        if not (data.get("discount_id_no") or "").strip():
+            raise InvoiceIssueError("Discount beneficiary ID number is required", 400)
+
+    discount_amount = discount["discount_amount"]
+    vat_deduction = discount["vat_deduction"]
+    total_amount = totals["total_amount"] - discount["total_deduction"]
+    if total_amount < 0:
+        raise InvoiceIssueError("Discount cannot exceed the invoice total", 400)
+
+    payment_mode = data.get("payment_mode", "cash")
+    if payment_mode != "cash":
+        raise InvoiceIssueError("Only cash payment is currently supported", 400)
+    try:
+        cash_tendered = Decimal(str(data.get("cash_tendered", total_amount)))
+    except Exception:
+        raise InvoiceIssueError("Invalid cash tendered amount", 400)
+    if cash_tendered < total_amount:
+        raise InvoiceIssueError("Cash tendered is less than the amount due", 400)
+    change_amount = cash_tendered - total_amount
+
+    # --- Step 3: next number in this terminal's series ---
+    # The row lock makes concurrent sales on one terminal take turns.
+    terminal = Terminal.query.filter_by(
+        id=terminal_id, organization_id=organization_id
+    ).with_for_update().one()
+    reset_counter, invoice_number = terminal.next_invoice_number()
+
+    # --- Step 4: create invoice record ---
+    invoice = Invoice(
+        user_id=user_id,
+        organization_id=organization_id,
+        branch_id=branch_id,
+        created_by_membership_id=created_by_membership_id,
+        terminal_id=terminal_id,
+        cashier_shift_id=cashier_shift_id,
+        client_transaction_id=submission["client_transaction_id"],
+        client_captured_at=submission["client_captured_at"],
+        request_fingerprint=submission["request_fingerprint"],
+        invoice_number=invoice_number,
+        reset_counter=reset_counter,
+        invoice_type=data.get("invoice_type", "cash"),
+        date_time=utc_now_naive(),
+        cashier_name=cashier_label,
+        payment_mode="cash",
+        cash_tendered=cash_tendered,
+        change_amount=change_amount,
+        buyer_name=(data.get("buyer_name") or "").strip() or None,
+        buyer_address=(data.get("buyer_address") or "").strip() or None,
+        buyer_tin=(data.get("buyer_tin") or "").strip() or None,
+        buyer_business_style=(data.get("buyer_business_style") or "").strip() or None,
+        seller_snapshot_json=canonical_json(seller_snapshot(user, terminal)),
+        vatable_sales=totals["vatable_sales"],
+        vat_amount=totals["vat_amount"],
+        vat_exempt_sales=totals["vat_exempt_sales"],
+        zero_rated_sales=totals["zero_rated_sales"],
+        sspt_sales=totals["sspt_sales"],
+        percentage_tax_amount=totals["percentage_tax_amount"],
+        subtotal=totals["subtotal"],
+        total_amount=total_amount,
+        discount_type=discount["discount_type"],
+        discount_id_no=(data.get("discount_id_no") or "").strip() or None,
+        discount_beneficiary_name=(data.get("discount_beneficiary_name") or "").strip() or None,
+        discount_beneficiary_tin=(data.get("discount_beneficiary_tin") or "").strip() or None,
+        discount_amount=discount_amount,
+        vat_deduction=vat_deduction,
+        status="active",
+    )
+    db.session.add(invoice)
+    db.session.flush()  # get invoice.id; a duplicate submission raises IntegrityError
+
+    # --- Step 5: create invoice items + deduct stock ---
+    for li in line_items:
+        item = InvoiceItem(
+            invoice_id=invoice.id,
+            product_id=li["product_id"],
+            description=li["description"],
+            quantity=li["quantity"],
+            unit_cost=li["unit_cost"],
+            line_total=li["line_total"],
+            tax_line_classification=li["tax_line_classification"],
+        )
+        db.session.add(item)
+
+    for product, branch_product, qty in products_to_update:
+        before_stock = float(branch_product.stock_quantity)
+        branch_product.stock_quantity -= qty
+        product.stock_quantity = branch_product.stock_quantity
+
+        add_audit_event(
+            user_id=user_id,
+            entity_type="product",
+            entity_id=product.id,
+            action="sale_deduction",
+            branch_id=branch_id,
+            before={"stock_quantity": before_stock},
+            after={"stock_quantity": float(branch_product.stock_quantity)},
+        )
+
+    db.session.flush()
+
+    # --- Step 6: e-journal entry ---
+    snapshot = _invoice_to_dict(invoice)
+    if late_entry:
+        snapshot["late_entry"] = late_entry
+    db.session.add(EJournalEntry(
+        user_id=user_id,
+        organization_id=organization_id,
+        branch_id=branch_id,
+        terminal_id=terminal_id,
+        cashier_shift_id=cashier_shift_id,
+        created_by_membership_id=created_by_membership_id,
+        entry_date=business_today(user.business_day_cutoff),
+        entry_type="invoice",
+        reference_id=invoice.id,
+        snapshot_json=json.dumps(snapshot),
+    ))
+    add_audit_event(
+        user_id=user_id,
+        entity_type="invoice",
+        entity_id=invoice.id,
+        action="create",
+        branch_id=branch_id,
+        actor=acting_user().actor_label,
+        terminal_id=(
+            json.loads(invoice.seller_snapshot_json).get("machine_identification_number")
+            or terminal.code
+        ),
+        after=snapshot,
+    )
+    return invoice
+
 
 
 @invoices_bp.route("/", methods=["POST"])
@@ -343,164 +582,35 @@ def create_invoice():
             manager_review_required=exc.manager_review_required,
         )
 
-    cart = submission["items"]
-    
     today = business_today(user.business_day_cutoff)
     existing_z = closing_z_reading(
         membership.organization_id, branch_id, terminal_id, today
     )
     if existing_z:
-        return jsonify({
-            "error": "A Z-Reading has closed today on this terminal. No further sales can be recorded on it for this business date.",
-            "z_reading_id": existing_z.id,
-            "generated_at": to_business_iso(existing_z.generated_at)
-        }), 409
-
-    # --- Step 1: validate stock + resolve line items ---
-    quantities_by_product = {}
-    for entry in cart:
-        try:
-            product_id = int(entry["product_id"])
-            quantity = Decimal(str(entry["quantity"]))
-        except (KeyError, TypeError, ValueError):
-            return jsonify({"error": "Invalid cart item"}), 400
-        quantities_by_product[product_id] = quantities_by_product.get(product_id, Decimal("0")) + quantity
-
-    line_items = []
-    products_to_update = []
-
-    for product_id, qty in quantities_by_product.items():
-        record = (
-            db.session.query(Product, BranchProduct)
-            .join(
-                BranchProduct,
-                (BranchProduct.product_id == Product.id)
-                & (BranchProduct.organization_id == Product.organization_id),
-            )
-            .filter(
-                Product.id == product_id,
-                Product.organization_id == membership.organization_id,
-                BranchProduct.branch_id == branch_id,
-                BranchProduct.is_archived.is_(False),
-                BranchProduct.is_active.is_(True),
-            )
-            .with_for_update()
-            .first()
+        return _submission_error(
+            "A Z-Reading has closed today on this terminal. No further sales can be recorded on it for this business date.",
+            409,
+            "TERMINAL_DAY_CLOSED",
+            manager_review_required=True,
+            z_reading_id=existing_z.id,
+            generated_at=to_business_iso(existing_z.generated_at),
         )
-        if not record:
-            return jsonify({"error": f"Product {product_id} not found"}), 404
-        product, branch_product = record
 
-        if qty <= 0:
-            return jsonify({"error": "Quantity must be greater than zero"}), 400
-
-        if branch_product.stock_quantity < qty:
-            return jsonify({
-                "error": f"Insufficient stock for {product.name}. Available: {branch_product.stock_quantity}{product.unit}"
-            }), 400
-
-        unit_cost = Decimal(str(product.price))
-        line_total = (unit_cost * qty).quantize(Decimal("0.01"))
-        tax_cls = resolve_tax_classification(product.tax_classification, user.vat_status)
-
-        line_items.append({
-            "product_id": product.id,
-            "description": product.name + (f" ({product.cut_type})" if product.cut_type else ""),
-            "quantity": qty,
-            "unit_cost": unit_cost,
-            "line_total": line_total,
-            "tax_line_classification": tax_cls,
-        })
-        products_to_update.append((product, branch_product, qty))
-
-    # --- Step 2: compute totals ---
-    totals = compute_invoice_totals(
-        [{"line_total": li["line_total"], "tax_line_classification": li["tax_line_classification"]} for li in line_items],
-        user.vat_status,
-    )
-
-    discount_type = data.get("discount_type") or None
     try:
-        discount = compute_statutory_discount(
-            discount_type,
-            totals["subtotal"],
-            totals["vatable_sales"],
-            totals["vat_amount"],
+        invoice = _issue_invoice(
+            user=user,
+            organization_id=membership.organization_id,
+            branch_id=branch_id,
+            terminal_id=terminal_id,
+            cashier_shift_id=cashier_shift_id,
+            submission=submission,
+            data=data,
+            created_by_membership_id=membership.id,
+            cashier_label=acting_user().actor_label,
         )
-    except ValueError:
-        return jsonify({"error": "Select a valid statutory discount type"}), 400
-
-    if discount["discount_type"]:
-        if not (data.get("discount_id_no") or "").strip():
-            return jsonify({"error": "Discount beneficiary ID number is required"}), 400
-
-    discount_amount = discount["discount_amount"]
-    vat_deduction = discount["vat_deduction"]
-    total_amount = totals["total_amount"] - discount["total_deduction"]
-    if total_amount < 0:
-        return jsonify({"error": "Discount cannot exceed the invoice total"}), 400
-
-    payment_mode = data.get("payment_mode", "cash")
-    if payment_mode != "cash":
-        return jsonify({"error": "Only cash payment is currently supported"}), 400
-    try:
-        cash_tendered = Decimal(str(data.get("cash_tendered", total_amount)))
-    except Exception:
-        return jsonify({"error": "Invalid cash tendered amount"}), 400
-    if cash_tendered < total_amount:
-        return jsonify({"error": "Cash tendered is less than the amount due"}), 400
-    change_amount = cash_tendered - total_amount
-
-    # --- Step 3: next number in this terminal's series ---
-    # The row lock makes concurrent sales on one terminal take turns.
-    terminal = Terminal.query.filter_by(
-        id=terminal_id, organization_id=membership.organization_id
-    ).with_for_update().one()
-    reset_counter, invoice_number = terminal.next_invoice_number()
-
-    # --- Step 4: create invoice record ---
-    invoice = Invoice(
-        user_id=user_id,
-        organization_id=membership.organization_id,
-        branch_id=branch_id,
-        created_by_membership_id=membership.id,
-        terminal_id=terminal_id,
-        cashier_shift_id=cashier_shift_id,
-        client_transaction_id=submission["client_transaction_id"],
-        client_captured_at=submission["client_captured_at"],
-        request_fingerprint=submission["request_fingerprint"],
-        invoice_number=invoice_number,
-        reset_counter=reset_counter,
-        invoice_type=data.get("invoice_type", "cash"),
-        date_time=utc_now_naive(),
-        cashier_name=acting_user().actor_label,
-        payment_mode="cash",
-        cash_tendered=cash_tendered,
-        change_amount=change_amount,
-        buyer_name=(data.get("buyer_name") or "").strip() or None,
-        buyer_address=(data.get("buyer_address") or "").strip() or None,
-        buyer_tin=(data.get("buyer_tin") or "").strip() or None,
-        buyer_business_style=(data.get("buyer_business_style") or "").strip() or None,
-        seller_snapshot_json=canonical_json(seller_snapshot(user, terminal)),
-        vatable_sales=totals["vatable_sales"],
-        vat_amount=totals["vat_amount"],
-        vat_exempt_sales=totals["vat_exempt_sales"],
-        zero_rated_sales=totals["zero_rated_sales"],
-        sspt_sales=totals["sspt_sales"],
-        percentage_tax_amount=totals["percentage_tax_amount"],
-        subtotal=totals["subtotal"],
-        total_amount=total_amount,
-        discount_type=discount["discount_type"],
-        discount_id_no=(data.get("discount_id_no") or "").strip() or None,
-        discount_beneficiary_name=(data.get("discount_beneficiary_name") or "").strip() or None,
-        discount_beneficiary_tin=(data.get("discount_beneficiary_tin") or "").strip() or None,
-        discount_amount=discount_amount,
-        vat_deduction=vat_deduction,
-        status="active",
-    )
-    db.session.add(invoice)
-    try:
-        db.session.flush()  # get invoice.id
+    except InvoiceIssueError as exc:
+        db.session.rollback()
+        return jsonify({"error": str(exc)}), exc.status_code
     except IntegrityError:
         db.session.rollback()
         existing_response = _existing_submission_response(
@@ -509,63 +619,6 @@ def create_invoice():
         if existing_response:
             return existing_response
         raise
-
-    # --- Step 5: create invoice items + deduct stock ---
-    for li in line_items:
-        item = InvoiceItem(
-            invoice_id=invoice.id,
-            product_id=li["product_id"],
-            description=li["description"],
-            quantity=li["quantity"],
-            unit_cost=li["unit_cost"],
-            line_total=li["line_total"],
-            tax_line_classification=li["tax_line_classification"],
-        )
-        db.session.add(item)
-
-    for product, branch_product, qty in products_to_update:
-        before_stock = float(branch_product.stock_quantity)
-        branch_product.stock_quantity -= qty
-        product.stock_quantity = branch_product.stock_quantity
-
-        add_audit_event(
-            user_id=user_id,
-            entity_type="product",
-            entity_id=product.id,
-            action="sale_deduction",
-            branch_id=branch_id,
-            before={"stock_quantity": before_stock},
-            after={"stock_quantity": float(branch_product.stock_quantity)},
-        )
-
-    db.session.flush()
-
-    # --- Step 6: e-journal entry ---
-    db.session.add(EJournalEntry(
-        user_id=user_id,
-        organization_id=membership.organization_id,
-        branch_id=branch_id,
-        terminal_id=terminal_id,
-        cashier_shift_id=cashier_shift_id,
-        created_by_membership_id=membership.id,
-        entry_date=business_today(user.business_day_cutoff),
-        entry_type="invoice",
-        reference_id=invoice.id,
-        snapshot_json=json.dumps(_invoice_to_dict(invoice)),
-    ))
-    add_audit_event(
-        user_id=user_id,
-        entity_type="invoice",
-        entity_id=invoice.id,
-        action="create",
-        branch_id=branch_id,
-        actor=acting_user().actor_label,
-        terminal_id=(
-            json.loads(invoice.seller_snapshot_json).get("machine_identification_number")
-            or terminal.code
-        ),
-        after=_invoice_to_dict(invoice),
-    )
 
     try:
         db.session.commit()

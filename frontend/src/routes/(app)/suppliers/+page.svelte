@@ -14,9 +14,12 @@
     } from "lucide-svelte";
     import { auth } from "$lib/stores/auth";
     import { can } from "$lib/permissions";
+    import BranchSelect from "$lib/components/BranchSelect.svelte";
+    import { branchName, branchPayload, branchState, loadBranches, needsBranchPick, rememberBranch } from "$lib/branches";
 
     interface Supplier {
         id: number;
+        branch_id: number;
         name: string;
         contact_info: string | null;
         products_supplied: string | null;
@@ -54,6 +57,8 @@
         payment_terms: "",
     });
     let form = $state(blankForm());
+    let supplierBranch = $state("");
+    let multiBranch = $derived(needsBranchPick($branchState));
     let canSeeExpenses = $derived(can($auth, "expenses"));
     let totalSpent = $derived(suppliers.reduce((sum, s) => sum + (s.total_spent ?? 0), 0));
 
@@ -78,6 +83,7 @@
     onMount(async () => {
         const token = localStorage.getItem("access_token");
         if (!token) { goto("/login"); return; }
+        void loadBranches();
         await loadSuppliers();
     });
 
@@ -139,8 +145,9 @@
             } else {
                 await apiJson("/suppliers/", {
                     method: "POST",
-                    body: JSON.stringify(payload),
+                    body: JSON.stringify({ ...payload, branch_id: branchPayload(supplierBranch) }),
                 });
+                rememberBranch(supplierBranch);
                 flash("Supplier created");
             }
             supplierDialogOpen = false;
@@ -271,7 +278,10 @@
                                     <Users class="size-5 text-primary" />
                                 </div>
                                 <div class="flex-1 min-w-0">
-                                    <p class="font-medium text-sm">{supplier.name}</p>
+                                    <p class="font-medium text-sm">
+                                        {supplier.name}
+                                        {#if multiBranch}<span class="text-xs font-normal text-muted-foreground">· {branchName($branchState, supplier.branch_id)}</span>{/if}
+                                    </p>
                                     <div class="flex flex-col gap-0.5 mt-1 text-xs text-muted-foreground">
                                         {#if supplier.contact_info}
                                             <span class="flex items-center gap-1">
@@ -385,6 +395,9 @@
         </Dialog.Header>
 
         <div class="space-y-4 py-2">
+            {#if !isEditing}
+                <BranchSelect id="supplier-branch" bind:value={supplierBranch} />
+            {/if}
             <div class="space-y-2">
                 <Label for="supplier-name">Supplier Name</Label>
                 <Input id="supplier-name" placeholder="e.g. Bataan Livestock" bind:value={form.name} />
@@ -433,7 +446,7 @@
 
         <Dialog.Footer>
             <Button variant="outline" onclick={() => supplierDialogOpen = false}>Cancel</Button>
-            <Button onclick={saveSupplier} disabled={!form.name.trim()}>
+            <Button onclick={saveSupplier} disabled={!form.name.trim() || (!isEditing && multiBranch && !supplierBranch)}>
                 {isEditing ? "Save Changes" : "Add Supplier"}
             </Button>
         </Dialog.Footer>

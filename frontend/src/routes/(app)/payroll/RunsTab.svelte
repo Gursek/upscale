@@ -1,7 +1,10 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
-    import { auth } from "$lib/stores/auth";
+    import BranchSelect from "$lib/components/BranchSelect.svelte";
+    import {
+        branchName, branchPayload, branchState, loadBranches, needsBranchPick, rememberBranch,
+    } from "$lib/branches";
     import { apiFetch, apiJson } from "$lib/api";
     import { peso, periodLabel, selectClass, shortDate, type PayRun } from "$lib/payroll";
     import { Button } from "$lib/components/ui/button";
@@ -26,8 +29,13 @@
         return { month, cutoff: now.getDate() <= 15 ? "1" : "2", overtime_rate: "1.25" };
     }
     let form = $state(defaultPeriod());
+    let runBranch = $state("");
+    let multiBranch = $derived(needsBranchPick($branchState));
 
-    onMount(load);
+    onMount(() => {
+        void loadBranches();
+        void load();
+    });
 
     async function load() {
         loading = true;
@@ -60,7 +68,7 @@
                     month,
                     cutoff: Number(form.cutoff),
                     overtime_rate: form.overtime_rate,
-                    branch_id: $auth?.context.branch_id ?? undefined,
+                    branch_id: branchPayload(runBranch),
                 }),
             });
             const data = await response.json();
@@ -69,6 +77,7 @@
                 existingRunId = data.pay_run_id ?? null;
                 return;
             }
+            rememberBranch(runBranch);
             dialogOpen = false;
             goto(`/payroll/runs/${data.id}`);
         } finally {
@@ -104,7 +113,10 @@
                             {run.status === 'voided' ? 'opacity-60 border-dashed' : ''}"
                     >
                         <div class="flex-1 min-w-0">
-                            <p class="font-medium text-sm">{periodLabel(run)}</p>
+                            <p class="font-medium text-sm">
+                                {periodLabel(run)}
+                                {#if multiBranch}<span class="text-xs font-normal text-muted-foreground">· {branchName($branchState, run.branch_id)}</span>{/if}
+                            </p>
                             <p class="text-xs text-muted-foreground">
                                 {run.employee_count} employee{run.employee_count === 1 ? "" : "s"}
                                 · pay date {shortDate(run.pay_date)}
@@ -131,6 +143,7 @@
             <Dialog.Description>Every active employee is added. You'll enter days worked next.</Dialog.Description>
         </Dialog.Header>
         <div class="space-y-4 py-2">
+            <BranchSelect id="run-branch" bind:value={runBranch} />
             <div class="grid grid-cols-2 gap-3">
                 <div class="space-y-1">
                     <Label for="run-month">Month</Label>
@@ -158,7 +171,7 @@
         </div>
         <Dialog.Footer>
             <Button variant="outline" onclick={() => (dialogOpen = false)}>Cancel</Button>
-            <Button onclick={create} disabled={saving || !form.month}>
+            <Button onclick={create} disabled={saving || !form.month || (multiBranch && !runBranch)}>
                 {#if saving}<Loader2 class="size-4 mr-1 animate-spin" />{/if}
                 Start pay run
             </Button>

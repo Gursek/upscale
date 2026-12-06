@@ -17,6 +17,7 @@ suppliers_bp = Blueprint("suppliers", __name__)
 def _supplier_to_dict(s: Supplier) -> dict:
     return {
         "id": s.id,
+        "branch_id": s.branch_id,
         "name": s.name,
         "contact_info": s.contact_info,
         "address": s.address,

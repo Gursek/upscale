@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
 	import { Button } from '$lib/components/ui/button';
 	import { subscribeQueuedRequests, type QueuedRequest } from '$lib/offline-queue';
 	import { onMount } from 'svelte';
@@ -32,7 +31,7 @@
 		</div>
 		<h1 class="text-xl font-semibold">You are offline.</h1>
 		<p class="mt-2 text-sm text-muted-foreground">
-			Authenticated product data is not cached. Reconnect before starting another sale.
+			This device has no saved copy of the POS for your sign-in yet. Connect once and open the POS; after that it opens without internet.
 		</p>
 		{#if queuedSales.length > 0}
 			<div class="mt-3 w-full rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-900" role="status">
@@ -77,6 +76,6 @@
 				No sales are waiting to sync on this device.
 			</p>
 		{/if}
-		<Button class="mt-5" onclick={() => goto('/pos')}>Return to POS</Button>
+		<Button class="mt-5" onclick={() => window.location.assign('/pos')}>Try again</Button>
 	</section>
 </main>

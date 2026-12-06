@@ -3,7 +3,8 @@ import {
     enqueueInvoiceRequest,
     type QueuedRequest,
 } from "$lib/offline-queue";
-import { sessionContextFromToken } from "$lib/session-context";
+import { sessionContextFromToken, type SessionContext } from "$lib/session-context";
+import { clearSnapshots } from "$lib/device-snapshot";
 
 export class OfflineInvoiceQueuedError extends Error {
     queuedRequest: QueuedRequest;
@@ -65,9 +66,16 @@ function queuedInvoiceMetadata(body: BodyInit | null | undefined, token: string 
 function clearTokensAndRedirect() {
     localStorage.removeItem("access_token");
     localStorage.removeItem("refresh_token");
-    if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
-        window.location.href = "/login";
-    }
+    void clearSnapshots().finally(() => {
+        if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
+            window.location.href = "/login";
+        }
+    });
+}
+
+/** The organization and membership of the token this device holds now. */
+export function currentSessionContext(): SessionContext | null {
+    return sessionContextFromToken(localStorage.getItem("access_token"));
 }
 
 async function refreshAccessToken(): Promise<string | null> {

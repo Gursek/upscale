@@ -4,9 +4,15 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { API_BASE, apiJson, revokeCurrentSession } from '$lib/api';
+	import { API_BASE, apiJson, currentSessionContext, revokeCurrentSession } from '$lib/api';
+	import {
+		isNetworkFailure,
+		readSnapshot,
+		requestPersistentStorage,
+		saveSnapshot
+	} from '$lib/device-snapshot';
 	import { drainOfflineQueue } from '$lib/offline-queue';
-	import { auth } from '$lib/stores/auth';
+	import { auth, type User } from '$lib/stores/auth';
 	import { canOpen, homePath } from '$lib/permissions';
 
 	let { children } = $props();
@@ -74,21 +80,46 @@
 				return;
 			}
 
+			const context = currentSessionContext();
+			let user: User;
 			try {
-				const user = await apiJson<any>('/auth/me');
-				auth.login(user, token);
-				const path = page.url.pathname;
-				if (user.must_change_password && path !== '/account') {
-					await goto('/account', { replaceState: true });
-				} else if (!canOpen(user, path) || path === '/') {
-					await goto(homePath(user), { replaceState: true });
+				user = await apiJson<User>('/auth/me');
+				if (context) void saveSnapshot(context, 'user', user);
+				void requestPersistentStorage();
+			} catch (error) {
+				// No network: carry on as the person this device last confirmed
+				// for this same token. Anything else (expired, revoked) signs out.
+				const offline = isNetworkFailure(error);
+				const saved = offline && context ? await readSnapshot<User>(context, 'user') : null;
+				if (offline && !saved) {
+					// Keep the tokens: queued sales still need them to sync later.
+					await goto('/offline', { replaceState: true });
+					ready = true;
+					return;
 				}
-				ready = true;
-			} catch {
-				auth.logout();
-				await goto('/login', { replaceState: true });
-				ready = true;
+				if (!saved) {
+					auth.logout();
+					await goto('/login', { replaceState: true });
+					ready = true;
+					return;
+				}
+				user = saved.data;
 			}
+			auth.login(user, token);
+			const path = page.url.pathname;
+			if (user.must_change_password && path !== '/account') {
+				await goto('/account', { replaceState: true });
+			} else if (!canOpen(user, path) || path === '/') {
+				await goto(homePath(user), { replaceState: true });
+			}
+			ready = true;
+		}
+
+		// The build's service worker caches the app's own files so the POS can
+		// open with no internet. It caches no API responses: those live in the
+		// per-sign-in device snapshot, cleared at logout.
+		if (!import.meta.env.DEV && 'serviceWorker' in navigator) {
+			navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
 		}
 
 		void checkSession();

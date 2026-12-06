@@ -1,4 +1,5 @@
 import { writable, derived } from "svelte/store";
+import { clearSnapshots } from "$lib/device-snapshot";
 
 export type Role = "owner" | "manager" | "cashier" | "stock_counter" | "auditor";
 
@@ -43,6 +44,7 @@ function createAuthStore() {
         logout() {
             localStorage.removeItem("access_token");
             localStorage.removeItem("refresh_token");
+            void clearSnapshots();
             set(null);
         },
         update,

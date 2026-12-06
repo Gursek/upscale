@@ -26,7 +26,11 @@ export default defineConfig({
 			workbox: {
 				importScripts: ['/sw-activate-cleanup.js'],
 				navigateFallback: '/index.html',
-				globPatterns: ['**/*.{html,js,css,woff,woff2,ttf,otf,png,svg}']
+				globPatterns: ['**/*.{html,js,css,woff,woff2,ttf,otf,png,svg}'],
+				// adapter-static writes index.html after this list is built, so
+				// the glob never sees it. Every page navigation is answered with
+				// it offline; a per-build revision makes each deploy re-fetch it.
+				additionalManifestEntries: [{ url: 'index.html', revision: String(Date.now()) }]
 			}
 		})
 	]

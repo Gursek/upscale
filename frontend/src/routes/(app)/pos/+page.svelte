@@ -5,7 +5,8 @@
     import { canOpen } from "$lib/permissions";
     import PinSwitchDialog from "$lib/components/PinSwitchDialog.svelte";
     import { cart, cartSummary } from "$lib/stores/cart";
-    import { apiJson, apiFetch, API_BASE, OfflineInvoiceQueuedError, revokeCurrentSession } from "$lib/api";
+    import { apiJson, apiFetch, API_BASE, OfflineInvoiceQueuedError, currentSessionContext, revokeCurrentSession } from "$lib/api";
+    import { isNetworkFailure, readSnapshot, saveSnapshot } from "$lib/device-snapshot";
     import { goto } from "$app/navigation";
     import { Button } from "$lib/components/ui/button";
     import { Badge } from "$lib/components/ui/badge";
@@ -178,6 +179,13 @@
         const candidates = [due, 50, 100, 200, 500, 1000].filter((amount) => amount >= due);
         return [...new Set(candidates)].slice(0, 4);
     });
+    let savedCopyAt = $state<Record<string, number | null>>({});
+    let oldestSavedCopy = $derived(
+        Object.values(savedCopyAt).reduce<number | null>(
+            (oldest, at) => at !== null && (oldest === null || at < oldest) ? at : oldest,
+            null
+        )
+    );
     let queuedSaleCount = $derived(queuedSales.length);
     let managerReviewSaleCount = $derived(
         queuedSales.filter((queued) => queued.status === "needs_manager_review").length
@@ -264,6 +272,24 @@
             : "upscale-active-terminal";
     }
 
+    // Fetch from the server and keep a copy on this device; when the server
+    // can't be reached, use that copy and remember how old it is.
+    async function withSavedCopy<T>(kind: string, fetchFresh: () => Promise<T>): Promise<T> {
+        const context = currentSessionContext();
+        try {
+            const fresh = await fetchFresh();
+            if (context) void saveSnapshot(context, kind, fresh);
+            savedCopyAt = { ...savedCopyAt, [kind]: null };
+            return fresh;
+        } catch (e) {
+            if (!isNetworkFailure(e) || !context) throw e;
+            const saved = await readSnapshot<T>(context, kind);
+            if (!saved) throw new Error("You're offline and this device has no saved copy yet. Connect once to load it.");
+            savedCopyAt = { ...savedCopyAt, [kind]: saved.savedAt };
+            return saved.data;
+        }
+    }
+
     async function loadPosContext(showLoading = true) {
         await loadShiftContext(showLoading);
         await loadProducts(showLoading);
@@ -273,10 +299,13 @@
         if (showLoading) shiftLoading = true;
         shiftError = "";
         try {
-            const [terminalRows, shiftRows] = await Promise.all([
-                apiJson<Terminal[]>("/terminals/?status=active"),
-                apiJson<CashierShift[]>("/cashier-shifts/?status=open"),
-            ]);
+            const { terminalRows, shiftRows } = await withSavedCopy("pos-context", async () => {
+                const [terminalRows, shiftRows] = await Promise.all([
+                    apiJson<Terminal[]>("/terminals/?status=active"),
+                    apiJson<CashierShift[]>("/cashier-shifts/?status=open"),
+                ]);
+                return { terminalRows, shiftRows };
+            });
             terminals = terminalRows;
             shifts = shiftRows;
             const membershipId = user?.context.membership_id;
@@ -314,7 +343,9 @@
                 cart.syncStock(products);
                 return;
             }
-            const productRows = await apiJson<any[]>(`/products/?branch_id=${branchId}`);
+            const productRows = await withSavedCopy(`products:${branchId}`, () =>
+                apiJson<any[]>(`/products/?branch_id=${branchId}`)
+            );
             products = await resolveProductImageUrls(productRows);
             cart.syncStock(products);
         } catch (e: any) {
@@ -692,6 +723,16 @@
             </span>
         </div>
         <nav class="flex min-w-0 items-center overflow-x-auto scrollbar-none" aria-label="Main navigation">
+            {#if oldestSavedCopy !== null}
+                <div
+                    class="mr-2 flex shrink-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs text-amber-700"
+                    role="status"
+                    title="Products, prices and your shift come from this device's saved copy. The server checks each sale when it syncs."
+                >
+                    <CloudOff class="size-3.5" />
+                    <span>Offline · saved {new Date(oldestSavedCopy).toLocaleString("en-PH", { timeZone: "Asia/Manila", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+                </div>
+            {/if}
             {#if queuedSaleCount > 0}
                 <div
                     class="mr-2 flex items-center gap-1 rounded-full border px-2 py-1 text-xs {managerReviewSaleCount > 0 ? 'border-red-500/30 bg-red-500/10 text-red-700' : 'border-amber-500/30 bg-amber-500/10 text-amber-700'}"

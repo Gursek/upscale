@@ -9,6 +9,12 @@ import {
     shouldHandOver,
 } from "../src/lib/offline-sync-policy.ts";
 import {
+    SNAPSHOT_MAX_AGE_MS,
+    isNetworkFailure,
+    snapshotKey,
+    usableSnapshot,
+} from "../src/lib/device-snapshot.ts";
+import {
     belongsToSessionContext,
     sessionContextFromToken,
 } from "../src/lib/session-context.ts";
@@ -109,4 +115,29 @@ test("a shift can't close while its sales still wait to sync on this device", ()
     ];
     assert.deepEqual(salesWaitingForShift(queue, 7).map((q) => q.id), [1, 2]);
     assert.deepEqual(salesWaitingForShift(queue, 9), []);
+});
+
+
+test("a saved copy is only used by the sign-in that saved it, while it is fresh", () => {
+    const me = { organizationId: 41, membershipId: 72 };
+    const now = Date.UTC(2026, 11, 6, 9, 0);
+    const record = {
+        key: snapshotKey(me, "user"),
+        organizationId: 41,
+        membershipId: 72,
+        savedAt: now - 60_000,
+        data: { display_name: "Ana" },
+    };
+    assert.deepEqual(usableSnapshot(record, me, now), { data: { display_name: "Ana" }, savedAt: now - 60_000 });
+    assert.equal(usableSnapshot(record, { organizationId: 41, membershipId: 73 }, now), null);
+    assert.equal(usableSnapshot(record, { organizationId: 42, membershipId: 72 }, now), null);
+    assert.equal(usableSnapshot({ ...record, savedAt: now - SNAPSHOT_MAX_AGE_MS - 1 }, me, now), null);
+    assert.equal(usableSnapshot({ ...record, savedAt: now + 3_600_000 }, me, now), null);
+    assert.equal(usableSnapshot(undefined, me, now), null);
+});
+
+
+test("only an unreachable server counts as offline", () => {
+    assert.equal(isNetworkFailure(new TypeError("Failed to fetch")), true);
+    assert.equal(isNetworkFailure(new Error("Token has expired")), false);
 });

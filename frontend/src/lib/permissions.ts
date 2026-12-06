@@ -20,6 +20,7 @@ export const PAGE_PERMISSIONS: Record<string, string[]> = {
     "/reports": ["reports"],
     "/suppliers": ["suppliers"],
     "/expenses": ["expenses"],
+    "/payroll": ["payroll"],
     "/staff": ["staff.manage"],
     "/settings": ["settings.manage"],
 };
@@ -54,6 +55,7 @@ export const MODULE_LABELS: Record<string, string> = {
     products: "Products & prices",
     suppliers: "Suppliers",
     expenses: "Expenses & deliveries",
+    payroll: "Payroll (sees everyone's pay)",
     reports: "Reports & BIR exports",
     shifts: "Manage all shifts",
     compliance: "Activity log",

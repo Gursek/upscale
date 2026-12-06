@@ -4,7 +4,7 @@
     import { auth } from "$lib/stores/auth";
     import { canOpen } from "$lib/permissions";
     import {
-        Clock3, FileBarChart, LayoutDashboard, Package, ReceiptText, Settings,
+        Clock3, FileBarChart, HandCoins, LayoutDashboard, Package, ReceiptText, Settings,
         ShoppingCart, Truck, UserCog, UserRound, Wallet,
     } from "lucide-svelte";
 
@@ -19,6 +19,7 @@
         { path: "/reports", label: "Reports", icon: FileBarChart },
         { path: "/suppliers", label: "Suppliers", icon: Truck },
         { path: "/expenses", label: "Expenses", icon: Wallet },
+        { path: "/payroll", label: "Payroll", icon: HandCoins },
         { path: "/staff", label: "Staff & access", icon: UserCog },
         { path: "/settings", label: "Settings", icon: Settings },
         { path: "/account", label: "My account", icon: UserRound },

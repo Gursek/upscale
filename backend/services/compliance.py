@@ -111,8 +111,15 @@ def add_audit_event(
     return entry
 
 
-def seller_snapshot(user) -> dict:
-    return {
+def seller_snapshot(user, terminal=None) -> dict:
+    """Seller and machine identity printed on an invoice, frozen at sale time.
+
+    With a terminal, its own series position is recorded, and its active
+    machine registration (when filled in) supplies the MIN and PTU, so each
+    machine prints its own. Otherwise the account-level values apply.
+    """
+    registration = terminal.active_registration() if terminal is not None else None
+    snapshot = {
         "registered_name": user.registered_name or user.business_name,
         "business_name": user.business_name,
         "business_address": user.business_address,
@@ -133,6 +140,21 @@ def seller_snapshot(user) -> dict:
         "software_version": user.software_version,
         "reset_counter": user.reset_counter or 0,
     }
+    if terminal is not None:
+        snapshot["terminal_code"] = terminal.code
+        snapshot["terminal_name"] = terminal.name
+        snapshot["reset_counter"] = terminal.invoice_reset_counter or 0
+    if registration is not None:
+        if registration.machine_identifier:
+            snapshot["machine_identification_number"] = registration.machine_identifier
+        if registration.hardware_serial_number:
+            snapshot["machine_serial_number"] = registration.hardware_serial_number
+        if registration.software_license_number:
+            snapshot["software_license_number"] = registration.software_license_number
+        if registration.registration_number:
+            snapshot["ptu_number"] = registration.registration_number
+            snapshot["ptu_date_issued"] = registration.issued_on
+    return snapshot
 
 
 def compliance_readiness(user) -> dict:

@@ -9,6 +9,7 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from models.audit_log import AuditLog
+from models.terminal import Terminal
 from models.user import User
 from services.compliance import add_audit_event, canonical_json, compliance_readiness
 from models.db import db
@@ -29,7 +30,24 @@ def readiness():
     user = User.query.get(user_id)
     result = compliance_readiness(user)
     result["software_version"] = user.software_version
-    result["reset_counter"] = user.reset_counter or 0
+    terminals = Terminal.query.filter_by(
+        organization_id=current_membership().organization_id
+    ).order_by(Terminal.branch_id, Terminal.code).all()
+    result["reset_counter"] = max(
+        [t.invoice_reset_counter or 0 for t in terminals], default=user.reset_counter or 0
+    )
+    result["terminals"] = [
+        {
+            "id": t.id,
+            "branch_id": t.branch_id,
+            "code": t.code,
+            "name": t.name,
+            "status": t.status,
+            "reset_counter": t.invoice_reset_counter or 0,
+            "last_invoice_number": str(t.last_invoice_number or 0).zfill(6),
+        }
+        for t in terminals
+    ]
     return jsonify(result), 200
 
 

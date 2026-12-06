@@ -48,6 +48,13 @@ def _report_breakdown(user_id, organization_id, branch_id, report_date):
     }
 
 
+def _journal_number(snapshot: dict) -> str:
+    """Invoice number as journalled: terminal code and full series number."""
+    number = snapshot.get("display_invoice_number") or snapshot.get("invoice_number", "")
+    code = snapshot.get("terminal_code") or (snapshot.get("seller") or {}).get("terminal_code")
+    return f"{code} {number}" if code else number
+
+
 def _x_to_dict(r: XReading) -> dict:
     result = {
         "id": r.id,
@@ -439,7 +446,7 @@ def export_ejournal():
         snapshot = json.loads(entry.snapshot_json)
         entry_time = to_business_datetime(entry.created_at).strftime("%Y-%m-%d %H:%M:%S")
         if entry.entry_type == "invoice":
-            lines.append(f"[INVOICE] #{snapshot.get('invoice_number', '')} {entry_time}")
+            lines.append(f"[INVOICE] #{_journal_number(snapshot)} {entry_time}")
             seller = snapshot.get("seller") or {}
             lines.append(
                 f"  Seller: {seller.get('registered_name', '')} | "
@@ -484,7 +491,7 @@ def export_ejournal():
                     f"Amount: ₱{float(snapshot.get('discount_amount', 0)):,.2f}"
                 )
         elif entry.entry_type == "void":
-            lines.append(f"[VOID] #{snapshot.get('invoice_number', '')} {entry_time}")
+            lines.append(f"[VOID] #{_journal_number(snapshot)} {entry_time}")
             lines.append(f"  Reason: {snapshot.get('voided_reason') or snapshot.get('reason') or 'Not specified'}")
             lines.append(f"  Voided By: {snapshot.get('voided_by') or ''}")
         elif entry.entry_type == "x_reading":
@@ -586,7 +593,7 @@ def export_statutory_discounts():
         rows = [invoice for invoice in invoices if invoice.discount_type == discount_type]
         for row_index, invoice in enumerate(rows, start=5):
             values = [
-                invoice.invoice_number,
+                invoice.register_label,
                 to_business_datetime(invoice.date_time).strftime("%Y-%m-%d %H:%M:%S"),
                 invoice.discount_beneficiary_name or "",
                 invoice.discount_beneficiary_tin or "",

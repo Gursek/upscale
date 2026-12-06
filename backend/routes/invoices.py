@@ -196,7 +196,7 @@ def _client_captured_iso(value):
 
 def _invoice_to_dict(inv: Invoice) -> dict:
     seller = json.loads(inv.seller_snapshot_json or "{}")
-    reset_counter = int(seller.get("reset_counter") or 0)
+    reset_counter = inv.reset_counter or 0
     return {
         "id": inv.id,
         "branch_id": inv.branch_id,
@@ -205,6 +205,8 @@ def _invoice_to_dict(inv: Invoice) -> dict:
         "client_transaction_id": inv.client_transaction_id,
         "client_captured_at": _client_captured_iso(inv.client_captured_at),
         "invoice_number": inv.invoice_number,
+        "reset_counter": reset_counter,
+        "terminal_code": seller.get("terminal_code"),
         "invoice_type": inv.invoice_type,
         "date_time": to_business_iso(inv.date_time),
         "cashier_name": inv.cashier_name,
@@ -216,7 +218,7 @@ def _invoice_to_dict(inv: Invoice) -> dict:
         "buyer_tin": inv.buyer_tin,
         "buyer_business_style": inv.buyer_business_style,
         "seller": seller,
-        "display_invoice_number": f"{reset_counter:02d}-{inv.invoice_number}",
+        "display_invoice_number": inv.display_number,
         "vatable_sales": float(inv.vatable_sales),
         "vat_amount": float(inv.vat_amount),
         "vat_exempt_sales": float(inv.vat_exempt_sales),
@@ -428,8 +430,12 @@ def create_invoice():
         return jsonify({"error": "Cash tendered is less than the amount due"}), 400
     change_amount = cash_tendered - total_amount
 
-    # --- Step 3: generate sequential invoice number ---
-    invoice_number = user.next_invoice_number()
+    # --- Step 3: next number in this terminal's series ---
+    # The row lock makes concurrent sales on one terminal take turns.
+    terminal = Terminal.query.filter_by(
+        id=terminal_id, organization_id=membership.organization_id
+    ).with_for_update().one()
+    reset_counter, invoice_number = terminal.next_invoice_number()
 
     # --- Step 4: create invoice record ---
     invoice = Invoice(
@@ -443,6 +449,7 @@ def create_invoice():
         client_captured_at=submission["client_captured_at"],
         request_fingerprint=submission["request_fingerprint"],
         invoice_number=invoice_number,
+        reset_counter=reset_counter,
         invoice_type=data.get("invoice_type", "cash"),
         date_time=utc_now_naive(),
         cashier_name=acting_user().actor_label,
@@ -453,7 +460,7 @@ def create_invoice():
         buyer_address=(data.get("buyer_address") or "").strip() or None,
         buyer_tin=(data.get("buyer_tin") or "").strip() or None,
         buyer_business_style=(data.get("buyer_business_style") or "").strip() or None,
-        seller_snapshot_json=canonical_json(seller_snapshot(user)),
+        seller_snapshot_json=canonical_json(seller_snapshot(user, terminal)),
         vatable_sales=totals["vatable_sales"],
         vat_amount=totals["vat_amount"],
         vat_exempt_sales=totals["vat_exempt_sales"],
@@ -532,7 +539,10 @@ def create_invoice():
         action="create",
         branch_id=branch_id,
         actor=acting_user().actor_label,
-        terminal_id=user.machine_identification_number,
+        terminal_id=(
+            json.loads(invoice.seller_snapshot_json).get("machine_identification_number")
+            or terminal.code
+        ),
         after=_invoice_to_dict(invoice),
     )
 
@@ -703,7 +713,7 @@ def export_invoices():
 
     for row, invoice in enumerate(invoices, start=5):
         values = [
-            invoice.invoice_number,
+            invoice.register_label,
             to_business_datetime(invoice.date_time).strftime("%H:%M:%S"),
             invoice.status.title(),
             invoice.invoice_type.title(),
@@ -730,7 +740,7 @@ def export_invoices():
             ws.cell(row, column).border = border
             ws.cell(row, column).fill = total_fill
 
-    widths = (16, 12, 12, 12, 10, 16, 16, 16, 32)
+    widths = (22, 12, 12, 12, 10, 16, 16, 16, 32)
     for column, width in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(column)].width = width
     ws.freeze_panes = "A5"
@@ -747,7 +757,7 @@ def export_invoices():
     for invoice in invoices:
         for item in invoice.items:
             values = [
-                invoice.invoice_number,
+                invoice.register_label,
                 invoice.status.title(),
                 to_business_datetime(invoice.date_time).strftime("%H:%M:%S"),
                 item.description,
@@ -983,6 +993,10 @@ def _invoice_html(invoice: Invoice, reprint: bool) -> str:
             f"ID No.: {escape(invoice.discount_id_no or '')}<br><br>"
             "Signature: ______________________________</section>"
         )
+    terminal_line = (
+        f"<p>Terminal: {escape(seller['terminal_code'])}</p>"
+        if seller.get("terminal_code") else ""
+    )
     return f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Invoice {escape(data['display_invoice_number'])}</title>
 <style>
@@ -998,6 +1012,7 @@ section{{margin:8px 0}} @media print{{button{{display:none}}}}
 <p>{escape(seller.get('business_address') or '')}</p>
 <p>{vat_label}: {escape(seller.get('tin') or '')}-{escape(branch_code)}</p>
 <p>MIN: {escape(seller.get('machine_identification_number') or '')}</p>
+{terminal_line}
 <p>Serial/License: {escape(seller.get('machine_serial_number') or seller.get('software_license_number') or '')}</p>
 <h1>INVOICE</h1><p>No. {escape(data['display_invoice_number'])}</p>
 <p>{escape(to_business_iso(invoice.date_time) or '')}</p></header>

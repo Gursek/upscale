@@ -18,7 +18,7 @@ from models.product import Product
 from models.invoice import Invoice, InvoiceItem
 from models.user import User
 from models.ejournal import EJournalEntry
-from models.ejournal import ZReading
+from services.readings import closing_z_reading
 from models.cashier_shift import CashierShift
 from models.terminal import Terminal
 from services.tax import resolve_tax_classification, compute_invoice_totals
@@ -323,14 +323,12 @@ def create_invoice():
     cart = submission["items"]
     
     today = business_today(user.business_day_cutoff)
-    existing_z = ZReading.query.filter_by(
-        organization_id=membership.organization_id,
-        branch_id=branch_id,
-        business_date=today,
-    ).first()
+    existing_z = closing_z_reading(
+        membership.organization_id, branch_id, terminal_id, today
+    )
     if existing_z:
         return jsonify({
-            "error": "Z-Reading has already been generated for today. No further transactions can be recorded for this business date.",
+            "error": "A Z-Reading has closed today on this terminal. No further sales can be recorded on it for this business date.",
             "z_reading_id": existing_z.id,
             "generated_at": to_business_iso(existing_z.generated_at)
         }), 409
@@ -835,14 +833,15 @@ def void_invoice(invoice_id):
     if invoice.status == "voided":
         return jsonify({"error": "Invoice already voided"}), 409
     invoice_business_date = to_business_iso(invoice.date_time)[:10]
-    existing_z = ZReading.query.filter_by(
-        organization_id=membership.organization_id,
-        branch_id=invoice.branch_id,
-        business_date=datetime.strptime(invoice_business_date, "%Y-%m-%d").date(),
-    ).first()
+    existing_z = closing_z_reading(
+        membership.organization_id,
+        invoice.branch_id,
+        invoice.terminal_id,
+        datetime.strptime(invoice_business_date, "%Y-%m-%d").date(),
+    )
     if existing_z:
         return jsonify({
-            "error": "This business date is closed by a Z-Reading. Voids and other adjustments are no longer allowed."
+            "error": "This business date is closed by a Z-Reading on this terminal. Voids and other adjustments are no longer allowed."
         }), 409
 
     reason = (data.get("reason") or "").strip()

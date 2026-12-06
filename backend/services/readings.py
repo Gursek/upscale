@@ -9,11 +9,12 @@ from models.user import User
 from services.business_time import business_day_utc_bounds, business_today, utc_now_naive
 
 
-def _aggregate_invoices(organization_id, branch_id, start_dt, end_dt):
-    """Sum up active invoices in the given datetime range."""
+def _aggregate_invoices(organization_id, branch_id, terminal_id, start_dt, end_dt):
+    """Sum up one terminal's invoices in the given datetime range."""
     invoices = Invoice.query.filter(
         Invoice.organization_id == organization_id,
         Invoice.branch_id == branch_id,
+        Invoice.terminal_id == terminal_id,
         Invoice.date_time >= start_dt,
         Invoice.date_time < end_dt,
     ).all()
@@ -54,16 +55,56 @@ def _aggregate_invoices(organization_id, branch_id, start_dt, end_dt):
     return totals
 
 
-def _branch_reset_counter(organization_id, branch_id):
-    """Highest reset counter among the branch's terminals (0 until a series rolls over)."""
-    value = db.session.query(db.func.max(Terminal.invoice_reset_counter)).filter(
-        Terminal.organization_id == organization_id,
-        Terminal.branch_id == branch_id,
-    ).scalar()
-    return value or 0
+class ReadingTerminalError(Exception):
+    def __init__(self, message, status_code=400, code="TERMINAL_REQUIRED"):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
 
 
-def generate_x_reading(user_id, membership, branch_id, shift_date=None):
+def resolve_reading_terminal(organization_id, branch_id, requested):
+    """The terminal a reading is for.
+
+    Readings are per machine. When the branch has one terminal the request
+    may leave it out; with several, the person must say which one.
+    """
+    query = Terminal.query.filter_by(organization_id=organization_id, branch_id=branch_id)
+    if requested not in (None, ""):
+        try:
+            terminal_id = int(requested)
+        except (TypeError, ValueError) as exc:
+            raise ReadingTerminalError("terminal_id must be a number", 400, "INVALID_TERMINAL_ID") from exc
+        terminal = query.filter_by(id=terminal_id).first()
+        if not terminal:
+            raise ReadingTerminalError("Terminal not found in this branch", 404, "TERMINAL_NOT_FOUND")
+        return terminal
+    candidates = query.filter(Terminal.status != "retired").order_by(Terminal.id).limit(2).all()
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise ReadingTerminalError("This branch has no terminal", 404, "TERMINAL_NOT_FOUND")
+    raise ReadingTerminalError("Choose which terminal the reading is for")
+
+
+def closing_z_reading(organization_id, branch_id, terminal_id, business_date):
+    """The Z-Reading that closed this terminal's business date, if any.
+
+    A Z-Reading from before per-terminal readings (no terminal) closed the
+    whole branch, so it still counts.
+    """
+    query = ZReading.query.filter(
+        ZReading.organization_id == organization_id,
+        ZReading.branch_id == branch_id,
+        ZReading.business_date == business_date,
+    )
+    if terminal_id is not None:
+        query = query.filter(db.or_(
+            ZReading.terminal_id == terminal_id, ZReading.terminal_id.is_(None)
+        ))
+    return query.order_by(ZReading.id).first()
+
+
+def generate_x_reading(user_id, membership, terminal, shift_date=None):
     """
     Snapshot of sales so far for the given date (default: today).
     Can be generated multiple times per shift — does not close anything.
@@ -74,14 +115,16 @@ def generate_x_reading(user_id, membership, branch_id, shift_date=None):
     user = User.query.get(user_id)
     start_dt, end_dt = business_day_utc_bounds(shift_date, user.business_day_cutoff)
 
+    branch_id = terminal.branch_id
     totals = _aggregate_invoices(
-        membership.organization_id, branch_id, start_dt, end_dt
+        membership.organization_id, branch_id, terminal.id, start_dt, end_dt
     )
 
     reading = XReading(
         user_id=user_id,
         organization_id=membership.organization_id,
         branch_id=branch_id,
+        terminal_id=terminal.id,
         generated_by_membership_id=membership.id,
         shift_date=shift_date,
         generated_at=utc_now_naive(),
@@ -95,14 +138,14 @@ def generate_x_reading(user_id, membership, branch_id, shift_date=None):
         starting_invoice_no=totals["starting_invoice_no"],
         ending_invoice_no=totals["ending_invoice_no"],
         cash_sales=totals["cash_sales"],
-        reset_counter=_branch_reset_counter(membership.organization_id, branch_id),
+        reset_counter=terminal.invoice_reset_counter or 0,
     )
     db.session.add(reading)
     db.session.flush()
     return reading, totals
 
 
-def generate_z_reading(user_id, membership, branch_id, business_date=None):
+def generate_z_reading(user_id, membership, terminal, business_date=None):
     """
     End-of-day report. Increments the Z-counter and accumulated grand total.
     Should be generated once per business day, after which no further sales
@@ -114,14 +157,15 @@ def generate_z_reading(user_id, membership, branch_id, business_date=None):
     user = User.query.get(user_id)
     start_dt, end_dt = business_day_utc_bounds(business_date, user.business_day_cutoff)
 
+    branch_id = terminal.branch_id
     totals = _aggregate_invoices(
-        membership.organization_id, branch_id, start_dt, end_dt
+        membership.organization_id, branch_id, terminal.id, start_dt, end_dt
     )
 
-    # Get previous Z-reading to compute accumulated grand total + z_counter
+    # The terminal's previous Z-Reading carries its counter and grand total.
     last_z = ZReading.query.filter_by(
         organization_id=membership.organization_id,
-        branch_id=branch_id,
+        terminal_id=terminal.id,
     ).order_by(ZReading.id.desc()).first()
     prev_accumulated = last_z.accumulated_grand_total if last_z else Decimal("0")
     next_z_counter = (last_z.z_counter + 1) if last_z else 1
@@ -132,6 +176,7 @@ def generate_z_reading(user_id, membership, branch_id, business_date=None):
         user_id=user_id,
         organization_id=membership.organization_id,
         branch_id=branch_id,
+        terminal_id=terminal.id,
         generated_by_membership_id=membership.id,
         business_date=business_date,
         generated_at=utc_now_naive(),
@@ -147,7 +192,7 @@ def generate_z_reading(user_id, membership, branch_id, business_date=None):
         starting_invoice_no=totals["starting_invoice_no"],
         ending_invoice_no=totals["ending_invoice_no"],
         cash_sales=totals["cash_sales"],
-        reset_counter=_branch_reset_counter(membership.organization_id, branch_id),
+        reset_counter=terminal.invoice_reset_counter or 0,
     )
     db.session.add(reading)
     db.session.flush()

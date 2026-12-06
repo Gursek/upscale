@@ -26,6 +26,31 @@ def normalize_discount_type(discount_type: str | None) -> str | None:
     return aliases.get(normalized)
 
 
+# Fixed rates by law: RA 9994 (senior citizens), RA 10754 (PWD),
+# RA 10699 (national athletes and coaches), RA 11861 (solo parents).
+STATUTORY_DISCOUNT_RATES = {
+    "senior_citizen": Decimal("0.20"),
+    "pwd": Decimal("0.20"),
+    "naac": Decimal("0.20"),
+    "solo_parent": Decimal("0.10"),
+}
+STATUTORY_DISCOUNT_SHORT_NAMES = {
+    "senior_citizen": "SC",
+    "pwd": "PWD",
+    "naac": "NAAC",
+    "solo_parent": "Solo Parent",
+}
+
+
+def statutory_discount_label(discount_type) -> str | None:
+    """e.g. "SC 20%", for receipts and screens."""
+    normalized = normalize_discount_type(discount_type)
+    if not normalized:
+        return None
+    percent = int(STATUTORY_DISCOUNT_RATES[normalized] * 100)
+    return f"{STATUTORY_DISCOUNT_SHORT_NAMES[normalized]} {percent}%"
+
+
 def compute_statutory_discount(discount_type, subtotal, vatable_sales, vat_amount) -> dict:
     """
     Computes statutory discounts server-side using Decimal math.
@@ -50,15 +75,15 @@ def compute_statutory_discount(discount_type, subtotal, vatable_sales, vat_amoun
 
     if normalized in {"senior_citizen", "pwd"}:
         discountable_base = max(subtotal - vat_amount, Decimal("0.00"))
-        discount_amount = _money(discountable_base * Decimal("0.20"))
+        discount_amount = _money(discountable_base * STATUTORY_DISCOUNT_RATES[normalized])
         vat_deduction = vat_amount
     elif normalized == "naac":
         discountable_base = subtotal
-        discount_amount = _money(discountable_base * Decimal("0.20"))
+        discount_amount = _money(discountable_base * STATUTORY_DISCOUNT_RATES[normalized])
         vat_deduction = Decimal("0.00")
     elif normalized == "solo_parent":
         discountable_base = subtotal
-        discount_amount = _money(discountable_base * Decimal("0.10"))
+        discount_amount = _money(discountable_base * STATUTORY_DISCOUNT_RATES[normalized])
         vat_deduction = Decimal("0.00")
     else:
         raise ValueError("Invalid statutory discount type")

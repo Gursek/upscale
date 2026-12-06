@@ -37,6 +37,7 @@
     let accreditedSupplierName = $state("");
     let accreditedSupplierAddress = $state("");
     let accreditedSupplierTin = $state("");
+    let accreditedSupplierBranchCode = $state("");
     let softwareVersion = $state("1.0.0");
     let businessDayCutoff = $state("00:00");
     let complianceReady = $state(false);
@@ -80,6 +81,7 @@
             accreditedSupplierName = user.accredited_supplier_name ?? "";
             accreditedSupplierAddress = user.accredited_supplier_address ?? "";
             accreditedSupplierTin = user.accredited_supplier_tin ?? "";
+            accreditedSupplierBranchCode = user.accredited_supplier_branch_code ?? "";
             softwareVersion = user.software_version ?? "1.0.0";
             businessDayCutoff = user.business_day_cutoff ?? "00:00";
             complianceReady = user.compliance?.ready ?? false;
@@ -133,6 +135,7 @@
                     accredited_supplier_name: accreditedSupplierName.trim() || null,
                     accredited_supplier_address: accreditedSupplierAddress.trim() || null,
                     accredited_supplier_tin: accreditedSupplierTin.trim() || null,
+                    accredited_supplier_branch_code: accreditedSupplierBranchCode.trim() || null,
                     software_version: softwareVersion.trim() || "1.0.0",
                     business_day_cutoff: businessDayCutoff,
                     sells_meat: sellsMeat,
@@ -260,7 +263,8 @@
                         <div class="grid sm:grid-cols-2 gap-4">
                             <div class="space-y-2">
                                 <Label for="tin">TIN</Label>
-                                <Input id="tin" placeholder="000-000-000-000" bind:value={tin} />
+                                <Input id="tin" placeholder="000-000-000" bind:value={tin} />
+                                <p class="text-xs text-muted-foreground">The 9-digit TIN. Your branch code goes in its own field below.</p>
                             </div>
 
                             <div class="space-y-2">
@@ -357,7 +361,11 @@
                             </div>
                             <div class="space-y-2">
                                 <Label for="supplier-tin">TIN</Label>
-                                <Input id="supplier-tin" bind:value={accreditedSupplierTin} />
+                                <Input id="supplier-tin" placeholder="000-000-000" bind:value={accreditedSupplierTin} />
+                            </div>
+                            <div class="space-y-2">
+                                <Label for="supplier-branch-code">Branch Code</Label>
+                                <Input id="supplier-branch-code" maxlength={5} placeholder="00000" bind:value={accreditedSupplierBranchCode} />
                             </div>
                         </div>
                         <div class="space-y-2">

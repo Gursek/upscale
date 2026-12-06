@@ -37,6 +37,7 @@ class User(db.Model):
     accredited_supplier_name = db.Column(db.String(150))
     accredited_supplier_address = db.Column(db.String(255))
     accredited_supplier_tin = db.Column(db.String(20))
+    accredited_supplier_branch_code = db.Column(db.String(5))
     software_version = db.Column(db.String(50), default="1.0.0")
     reset_counter = db.Column(db.Integer, default=0)
     business_day_cutoff = db.Column(db.String(5), default="00:00")

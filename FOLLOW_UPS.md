@@ -32,7 +32,15 @@ direct/session URLs, missing allowlists, mismatches, and the port guard.
 
 ## DATA-001 — Block branch creation until Z-reading uniqueness is branch-aware
 
-- **Status:** Open — release gate
+- **Status:** Completed 2026-12-06 — uniqueness is per terminal (stricter than per branch)
+- **Resolution:** Migration `b3e8f1a5c7d2` (PR #26) replaced
+  `uq_z_reading_user_business_date` with `uq_z_reading_terminal_business_date`
+  (terminal + business date). A terminal belongs to exactly one branch, so two
+  branches in one organization can each close the same business date, while a
+  second Z for the same terminal and date stays rejected. Rows that predate
+  terminals keep a partial legacy index. Counters, accumulated totals, reprint
+  and post-Z locking use the same terminal boundary. Branch creation is still
+  not exposed in the API or UI; that is now a product decision, not blocked here.
 - **Trigger:** Before any branch-creation API/UI is exposed, or before a second
   branch can be activated in an organization.
 - **Reason:** The legacy database constraint
@@ -57,7 +65,8 @@ direct/session URLs, missing allowlists, mismatches, and the port guard.
 
 ## OFFLINE-001 — Bind queued sales to their original cashier shift
 
-- **Status:** Implemented locally — release blocker pending integrated rollout
+- **Status:** Completed 2026-12-06 — deployed (PR #20, #30, #31); post-deploy
+  two-session regression test still to be run on the live site
 - **Reason:** A queued sale currently carries only its terminal and branch. If
   its original shift closes and another shift opens on the same terminal, the
   replay can be assigned to the replacement shift and presented as a clean
@@ -75,7 +84,8 @@ direct/session URLs, missing allowlists, mismatches, and the port guard.
 
 ## SHIFT-001 — Preserve close snapshots and record post-close adjustments
 
-- **Status:** Implemented locally — release blocker pending integrated rollout
+- **Status:** Completed 2026-12-06 — deployed; late offline sales (PR #30) use
+  the same append-only adjustments
 - **Reason:** `expected_cash` and `cash_variance` are stored at shift closure,
   but a later void changes active sales without reconciling those stored
   figures. Production shift 12 demonstrated the resulting drift.

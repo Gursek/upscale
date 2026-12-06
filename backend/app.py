@@ -79,6 +79,9 @@ def create_app(test_config=None):
     db.init_app(app)
     migrate.init_app(app, db)
     CORS(app, resources={r"/api/*": {"origins": allowed_origins}})
+    from services.request_timing import init_request_timing
+
+    init_request_timing(app)
     jwt = JWTManager(app)
 
     @jwt.user_lookup_loader

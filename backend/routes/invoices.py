@@ -4,7 +4,9 @@ from datetime import datetime, date, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
 import json
+from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 from html import escape
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -52,6 +54,9 @@ class SaleShiftContextError(ValueError):
         self.status_code = status_code
         self.code = code
         self.manager_review_required = manager_review_required
+
+
+MAX_INVOICE_PAGE_SIZE = 200
 
 
 def _invoice_query(branch_id=None):
@@ -579,8 +584,67 @@ def list_invoices():
     if status in ("active", "voided"):
         query = query.filter_by(status=status)
 
-    invoices = query.order_by(Invoice.date_time.desc()).all()
-    return jsonify([_invoice_to_dict(inv) for inv in invoices]), 200
+    limit_value = request.args.get("limit")
+    if limit_value is None:
+        # Legacy contract (frontends deployed before pagination): bare list.
+        invoices = (
+            query.options(selectinload(Invoice.items))
+            .order_by(Invoice.date_time.desc(), Invoice.id.desc())
+            .all()
+        )
+        return jsonify([_invoice_to_dict(inv) for inv in invoices]), 200
+
+    try:
+        limit = int(limit_value)
+        offset = int(request.args.get("offset", 0))
+    except ValueError:
+        return jsonify({"error": "limit and offset must be integers"}), 400
+    if not 1 <= limit <= MAX_INVOICE_PAGE_SIZE or offset < 0:
+        return jsonify({
+            "error": f"limit must be 1-{MAX_INVOICE_PAGE_SIZE} and offset must be >= 0"
+        }), 400
+
+    # Summary covers the whole period/status selection, not just this page
+    # and not the search box, matching what the invoices page displays.
+    summary_row = query.with_entities(
+        func.count(Invoice.id),
+        func.coalesce(func.sum(case((Invoice.status == "active", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Invoice.status == "voided", 1), else_=0)), 0),
+        func.coalesce(
+            func.sum(case((Invoice.status == "active", Invoice.total_amount), else_=0)),
+            0,
+        ),
+    ).order_by(None).one()
+
+    search = (request.args.get("q") or "").strip()
+    page_query = query
+    if search:
+        pattern = f"%{search.replace('%', '').replace('_', '')}%"
+        page_query = page_query.filter(or_(
+            Invoice.invoice_number.ilike(pattern),
+            Invoice.status.ilike(pattern),
+            Invoice.invoice_type.ilike(pattern),
+        ))
+    matching_count = page_query.order_by(None).count() if search else summary_row[0]
+
+    invoices = (
+        page_query.options(selectinload(Invoice.items))
+        .order_by(Invoice.date_time.desc(), Invoice.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return jsonify({
+        "items": [_invoice_to_dict(inv) for inv in invoices],
+        "total_count": int(matching_count),
+        "has_more": offset + len(invoices) < matching_count,
+        "summary": {
+            "invoice_count": int(summary_row[0]),
+            "active_count": int(summary_row[1]),
+            "voided_count": int(summary_row[2]),
+            "active_total": float(summary_row[3] or 0),
+        },
+    }), 200
 
 
 @invoices_bp.route("/export", methods=["GET"])
@@ -608,7 +672,7 @@ def export_invoices():
     invoices = query.filter(
         Invoice.date_time >= start_dt,
         Invoice.date_time <= end_dt,
-    ).order_by(Invoice.date_time).all()
+    ).options(selectinload(Invoice.items)).order_by(Invoice.date_time).all()
     wb = Workbook()
     ws = wb.active
     ws.title = "Invoices and Voids"

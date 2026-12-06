@@ -16,7 +16,13 @@
     } from "lucide-svelte";
 
     // --- State ---
+    const PAGE_SIZE = 50;
     let invoices = $state<any[]>([]);
+    let summary = $state({ invoice_count: 0, active_count: 0, voided_count: 0, active_total: 0 });
+    let totalCount = $state(0);
+    let hasMore = $state(false);
+    let loadingMore = $state(false);
+    let searchTimer: ReturnType<typeof setTimeout> | undefined;
     let loading = $state(true);
     let error = $state("");
     let successMessage = $state("");
@@ -36,24 +42,11 @@
     let zLoading = $state(false);
 
     // --- Derived ---
-    let filteredInvoices = $derived(
-        invoices.filter((inv) =>
-            inv.invoice_number.includes(searchQuery) ||
-            inv.status.includes(searchQuery.toLowerCase()) ||
-            inv.invoice_type.includes(searchQuery.toLowerCase())
-        )
-    );
-
-    let totalSales = $derived(
-        invoices
-            .filter((inv) => inv.status === "active")
-            .reduce((sum, inv) => sum + inv.total_amount, 0)
-    );
-
-    let totalTransactions = $derived(
-        invoices.filter((inv) => inv.status === "active").length
-    );
-    let voidCount = $derived(invoices.filter((inv) => inv.status === "voided").length);
+    // Totals come from the server and cover the whole selected period,
+    // not only the invoices loaded on this page.
+    let totalSales = $derived(summary.active_total);
+    let totalTransactions = $derived(summary.active_count);
+    let voidCount = $derived(summary.voided_count);
 
     // --- Load ---
     onMount(async () => {
@@ -62,13 +55,11 @@
         await loadInvoices();
     });
 
-    async function loadInvoices() {
-        loading = true;
-        try {
-            let invoicePath = "/invoices/";
-            if (period === "date") {
-                invoicePath += `?date=${selectedDate}`;
-            } else if (period !== "all") {
+    function invoiceListPath(offset: number) {
+        const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
+        if (period === "date") {
+            params.set("date", selectedDate);
+        } else if (period !== "all") {
                 const durations: Record<string, number> = {
                     "6h": 6 * 60 * 60 * 1000,
                     "24h": 24 * 60 * 60 * 1000,
@@ -76,17 +67,57 @@
                     "30d": 30 * 24 * 60 * 60 * 1000,
                     "12m": 365 * 24 * 60 * 60 * 1000,
                 };
-                invoicePath += `?start=${encodeURIComponent(new Date(Date.now() - durations[period]).toISOString())}`;
-            }
-            [invoices, zReadings] = await Promise.all([
-                apiJson<any[]>(invoicePath),
+            params.set("start", new Date(Date.now() - durations[period]).toISOString());
+        }
+        const search = searchQuery.trim();
+        if (search) params.set("q", search);
+        return `/invoices/?${params.toString()}`;
+    }
+
+    type InvoicePage = {
+        items: any[];
+        total_count: number;
+        has_more: boolean;
+        summary: typeof summary;
+    };
+
+    function applyPage(page: InvoicePage, append: boolean) {
+        invoices = append ? [...invoices, ...page.items] : page.items;
+        totalCount = page.total_count;
+        hasMore = page.has_more;
+        summary = page.summary;
+    }
+
+    async function loadInvoices() {
+        loading = true;
+        try {
+            const [page, readings] = await Promise.all([
+                apiJson<InvoicePage>(invoiceListPath(0)),
                 apiJson<any[]>("/readings/z"),
             ]);
+            applyPage(page, false);
+            zReadings = readings;
         } catch {
             error = "Failed to load invoices";
         } finally {
             loading = false;
         }
+    }
+
+    async function loadMoreInvoices() {
+        loadingMore = true;
+        try {
+            applyPage(await apiJson<InvoicePage>(invoiceListPath(invoices.length)), true);
+        } catch {
+            flash("Failed to load more invoices", true);
+        } finally {
+            loadingMore = false;
+        }
+    }
+
+    function onSearchInput() {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(loadInvoices, 300);
     }
 
     function flash(msg: string, isError = false) {
@@ -290,6 +321,7 @@
                 <Input
                     placeholder="Search by invoice number, status, or type..."
                     bind:value={searchQuery}
+                    oninput={onSearchInput}
                     class="pl-9"
                     aria-label="Search invoices"
                 />
@@ -301,14 +333,14 @@
             <div class="flex items-center justify-center h-40">
                 <Loader2 class="size-6 animate-spin text-muted-foreground" />
             </div>
-        {:else if filteredInvoices.length === 0}
+        {:else if invoices.length === 0}
             <div class="flex flex-col items-center justify-center h-40 gap-2 text-muted-foreground">
                 <FileText class="size-8" />
                 <p class="text-sm">No invoices yet</p>
             </div>
         {:else}
             <ul class="space-y-2" aria-label="Invoice list">
-                {#each filteredInvoices as invoice (invoice.id)}
+                {#each invoices as invoice (invoice.id)}
                     <li
                         class="bg-background rounded-xl border p-4 flex items-center gap-4
                             {invoice.status === 'voided' ? 'opacity-60' : ''}">
@@ -354,6 +386,15 @@
                     </li>
                 {/each}
             </ul>
+            <div class="flex flex-col items-center gap-2 text-xs text-muted-foreground">
+                <p role="status">Showing {invoices.length} of {totalCount}</p>
+                {#if hasMore}
+                    <Button variant="outline" size="sm" onclick={loadMoreInvoices} disabled={loadingMore}>
+                        {#if loadingMore}<Loader2 class="size-4 mr-1 animate-spin" />{/if}
+                        Load more
+                    </Button>
+                {/if}
+            </div>
         {/if}
 
         <!-- X/Z Reading section -->

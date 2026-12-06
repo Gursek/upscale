@@ -20,6 +20,7 @@ MODULES = {
     "inventory": "View stock, restock, stock counts and adjustments",
     "products": "Create and edit products and prices",
     "suppliers": "Supplier records",
+    "expenses": "Record deliveries and other expenses, attach receipts",
     "reports": "X/Z history, BIR exports, e-journal, discount books",
     "shifts": "Review and close any cashier's shift",
     "compliance": "Activity log export",
@@ -32,6 +33,7 @@ ROLE_PRESETS = {
     "owner": frozenset(MODULES),
     "manager": frozenset({
         "pos", "invoices", "inventory", "products", "suppliers", "reports", "shifts",
+        "expenses",
     }),
     "cashier": frozenset({"pos", "invoices"}),
     "stock_counter": frozenset({"inventory"}),

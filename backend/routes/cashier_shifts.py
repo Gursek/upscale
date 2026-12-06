@@ -36,6 +36,42 @@ def _money(value, field_name, *, required=True):
     return amount
 
 
+def _drawer_payouts(shift) -> Decimal:
+    """Active expenses paid in cash from this shift's drawer."""
+    from models.expense import Expense
+
+    total = db.session.query(
+        db.func.coalesce(db.func.sum(Expense.amount), 0)
+    ).filter(
+        Expense.organization_id == shift.organization_id,
+        Expense.branch_id == shift.branch_id,
+        Expense.cashier_shift_id == shift.id,
+        Expense.paid_from == "drawer",
+        Expense.status == "active",
+    ).scalar()
+    return Decimal(str(total or 0))
+
+
+def expected_drawer_cash(shift) -> Decimal:
+    """Opening float + active cash sales - drawer payouts, right now."""
+    cash_sales = db.session.query(
+        db.func.coalesce(db.func.sum(Invoice.total_amount), 0)
+    ).filter(
+        Invoice.organization_id == shift.organization_id,
+        Invoice.branch_id == shift.branch_id,
+        Invoice.cashier_shift_id == shift.id,
+        Invoice.payment_mode == "cash",
+        Invoice.status == "active",
+    ).scalar()
+    # Cash paid out of the drawer for deliveries/expenses leaves the drawer,
+    # so it reduces what the cashier must hand over. Sales totals are unchanged.
+    return (
+        Decimal(str(shift.opening_cash or 0))
+        + Decimal(str(cash_sales or 0))
+        - _drawer_payouts(shift)
+    )
+
+
 def _shift_to_dict(shift, *, include_adjustments=False):
     result = {
         "id": shift.id,
@@ -60,6 +96,7 @@ def _shift_to_dict(shift, *, include_adjustments=False):
             float(shift.cash_variance) if shift.cash_variance is not None else None
         ),
         "notes": shift.notes,
+        "drawer_payouts": float(_drawer_payouts(shift)),
     }
     result["reconciliation"] = shift_reconciliation(
         shift, include_adjustments=include_adjustments
@@ -231,16 +268,7 @@ def close_shift(shift_id):
     if shift.status != "open":
         return jsonify({"error": "Cashier shift is already closed"}), 409
 
-    cash_sales = db.session.query(
-        db.func.coalesce(db.func.sum(Invoice.total_amount), 0)
-    ).filter(
-        Invoice.organization_id == shift.organization_id,
-        Invoice.branch_id == shift.branch_id,
-        Invoice.cashier_shift_id == shift.id,
-        Invoice.payment_mode == "cash",
-        Invoice.status == "active",
-    ).scalar()
-    expected_cash = Decimal(str(shift.opening_cash or 0)) + Decimal(str(cash_sales or 0))
+    expected_cash = expected_drawer_cash(shift)
     before = _shift_to_dict(shift)
     shift.expected_cash = expected_cash
     shift.counted_cash = counted_cash

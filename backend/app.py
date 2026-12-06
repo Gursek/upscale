@@ -129,6 +129,7 @@ def create_app(test_config=None):
     from routes.terminals import terminals_bp
     from routes.cashier_shifts import cashier_shifts_bp
     from routes.staff import staff_bp
+    from routes.expenses import expenses_bp
 
     app.register_blueprint(products_bp, url_prefix="/api/products")
     app.register_blueprint(invoices_bp, url_prefix="/api/invoices")
@@ -142,6 +143,7 @@ def create_app(test_config=None):
     app.register_blueprint(terminals_bp, url_prefix="/api/terminals")
     app.register_blueprint(cashier_shifts_bp, url_prefix="/api/cashier-shifts")
     app.register_blueprint(staff_bp, url_prefix="/api/staff")
+    app.register_blueprint(expenses_bp, url_prefix="/api/expenses")
 
     @app.route("/api/health")
     def health():

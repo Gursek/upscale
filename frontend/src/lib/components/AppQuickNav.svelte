@@ -5,7 +5,7 @@
     import { canOpen } from "$lib/permissions";
     import {
         Clock3, FileBarChart, LayoutDashboard, Package, ReceiptText, Settings,
-        ShoppingCart, Truck, UserCog, UserRound,
+        ShoppingCart, Truck, UserCog, UserRound, Wallet,
     } from "lucide-svelte";
 
     let { current = "" }: { current?: string } = $props();
@@ -18,6 +18,7 @@
         { path: "/invoices", label: "Invoices", icon: ReceiptText },
         { path: "/reports", label: "Reports", icon: FileBarChart },
         { path: "/suppliers", label: "Suppliers", icon: Truck },
+        { path: "/expenses", label: "Expenses", icon: Wallet },
         { path: "/staff", label: "Staff & access", icon: UserCog },
         { path: "/settings", label: "Settings", icon: Settings },
         { path: "/account", label: "My account", icon: UserRound },

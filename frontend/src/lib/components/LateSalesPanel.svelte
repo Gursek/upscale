@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import { apiFetch, apiJson } from "$lib/api";
+    import { refreshNotifications } from "$lib/stores/notifications";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
     import { Badge } from "$lib/components/ui/badge";
@@ -10,7 +11,8 @@
     type Terminal = { id: number; branch_id: number; code: string; name: string };
     type LateSale = {
         id: number;
-        refusal_code: "CASHIER_SHIFT_CLOSED" | "TERMINAL_DAY_CLOSED";
+        refusal_code: "CASHIER_SHIFT_CLOSED" | "TERMINAL_DAY_CLOSED" | "SALE_REFUSED";
+        refusal_detail: string | null;
         branch_id: number;
         terminal_id: number;
         terminal_code: string | null;
@@ -62,9 +64,16 @@
     }
 
     function why(sale: LateSale) {
+        if (sale.refusal_code === "SALE_REFUSED") return `Refused: ${sale.refusal_detail ?? "the server couldn't accept it"}`;
         return sale.refusal_code === "TERMINAL_DAY_CLOSED"
             ? `Arrived after ${sale.terminal_code}'s Z-Reading`
             : `Arrived after shift #${sale.cashier_shift_id} closed`;
+    }
+
+    // A refused sale on a still-open shift just joins that shift; a late one
+    // waits for the shift's final drawer count.
+    function waitsForShiftClose(sale: LateSale) {
+        return sale.cashier_shift_status === "open" && sale.refusal_code !== "SALE_REFUSED";
     }
 
     function otherTerminals(sale: LateSale) {
@@ -90,6 +99,7 @@
             message = action === "record"
                 ? `Recorded as invoice ${data.invoice.terminal_code} ${data.invoice.display_invoice_number}. Shift #${sale.cashier_shift_id}'s drawer now includes it.`
                 : "Sale discarded.";
+            refreshNotifications();
             setTimeout(() => message = "", 6000);
             await load();
             onresolved();
@@ -117,9 +127,9 @@
         <div class="flex items-start gap-3 border-b px-5 py-4">
             <CloudAlert class="mt-0.5 size-5 text-amber-700" />
             <div class="flex-1">
-                <h2 id="late-sales-heading" class="font-semibold">Late sales to record</h2>
+                <h2 id="late-sales-heading" class="font-semibold">Sales waiting for a manager</h2>
                 <p class="text-sm text-muted-foreground">
-                    Sales rung up offline that reached the server after their shift or terminal day had closed. The customer has paid; record each one so its stock and the shift's drawer are right, or discard it with a reason.
+                    Sales rung up offline that couldn't sync: they arrived after their shift or terminal day had closed, or the server refused them (for example, stock ran out). The customer has paid; fix the cause if needed and record each one so stock and the drawer are right, or discard it with a reason.
                 </p>
             </div>
             <Badge variant="outline">{sales.length} waiting</Badge>
@@ -142,7 +152,7 @@
                         {/each}
                     </ul>
 
-                    {#if sale.cashier_shift_status === "open"}
+                    {#if waitsForShiftClose(sale)}
                         <p class="rounded-lg bg-amber-500/10 px-3 py-2 text-amber-800">Shift #{sale.cashier_shift_id} is still open. Close it first so its drawer count is final, then record this sale.</p>
                     {/if}
 
@@ -172,7 +182,7 @@
                                     </Select.Content>
                                 </Select.Root>
                             {/if}
-                            <Button onclick={() => record(sale)} disabled={busyId !== null || sale.cashier_shift_status === "open" || (sale.refusal_code === "TERMINAL_DAY_CLOSED" && !targetTerminal[sale.id])}>
+                            <Button onclick={() => record(sale)} disabled={busyId !== null || waitsForShiftClose(sale) || (sale.refusal_code === "TERMINAL_DAY_CLOSED" && !targetTerminal[sale.id])}>
                                 {#if busyId === sale.id}<Loader2 class="mr-2 size-4 animate-spin" />{/if}
                                 Record late
                             </Button>

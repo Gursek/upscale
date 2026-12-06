@@ -8,11 +8,13 @@ def utc_now():
 
 
 class LateSale(db.Model):
-    """An offline sale that arrived after its shift or its terminal's day closed.
+    """An offline sale the normal sync refused for good.
 
-    The device hands it over instead of keeping it stuck in local storage. A
-    manager then records it (an invoice is issued now, and the original
-    shift's drawer is reconciled) or discards it with a reason.
+    Either it arrived after its shift or its terminal's day closed, or the
+    server refused the sale itself (stock ran out, a product was removed, a
+    TIN is malformed). The device hands it over instead of keeping it stuck
+    in local storage. A manager then records it (an invoice is issued now;
+    a closed shift's drawer is reconciled) or discards it with a reason.
     """
 
     __tablename__ = "late_sales"
@@ -30,8 +32,10 @@ class LateSale(db.Model):
     client_captured_at = db.Column(db.DateTime(timezone=True), nullable=False)
     request_fingerprint = db.Column(db.String(64), nullable=False)
     payload_json = db.Column(db.Text, nullable=False)
-    # Why the normal sync refused it: CASHIER_SHIFT_CLOSED or TERMINAL_DAY_CLOSED.
+    # Why the normal sync refused it: CASHIER_SHIFT_CLOSED, TERMINAL_DAY_CLOSED,
+    # or SALE_REFUSED with the server's own message in refusal_detail.
     refusal_code = db.Column(db.String(40), nullable=False)
+    refusal_detail = db.Column(db.Text)
     submitted_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utc_now)
 
     status = db.Column(db.String(20), nullable=False, default="pending")

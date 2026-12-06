@@ -46,6 +46,7 @@ from services.auth_context import current_membership, acting_user, business_acco
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 from services.invoice_submission import (
     InvoiceSubmissionError,
+    check_invoice_details,
     normalize_invoice_submission,
 )
 from services.shift_reconciliation import (
@@ -487,6 +488,7 @@ def create_invoice():
     membership = current_membership()
     try:
         submission = normalize_invoice_submission(data)
+        check_invoice_details(data)
         branch_id = resolve_branch_id(submission["branch_id"], required=True)
     except InvoiceSubmissionError as exc:
         return _submission_error(str(exc), 400, exc.code)
@@ -542,7 +544,8 @@ def create_invoice():
         )
     except InvoiceIssueError as exc:
         db.session.rollback()
-        return jsonify({"error": str(exc)}), exc.status_code
+        # A queued device hands a SALE_REFUSED sale to managers (late sales).
+        return _submission_error(str(exc), exc.status_code, "SALE_REFUSED")
     except IntegrityError:
         db.session.rollback()
         existing_response = _existing_submission_response(

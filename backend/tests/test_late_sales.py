@@ -199,3 +199,61 @@ def test_only_managers_and_owner_resolve_late_sales():
                           ("stock_counter", False), ("auditor", False)):
         membership = SimpleNamespace(role=role, module_grants=None)
         assert has_permission(membership, "sales.late") is allowed, role
+
+
+def _set_stock(app, product_id, value):
+    with app.app_context():
+        BranchProduct.query.filter_by(product_id=product_id).one().stock_quantity = value
+        db.session.commit()
+
+
+def test_a_sale_the_server_refuses_goes_to_managers_and_can_join_its_open_shift(submission_app):
+    client = submission_app.test_client()
+    account = _account(client, "refusedstock")
+    product = _product(client, account, stock="1")
+    payload = _payload(account, product["id"])
+    _set_stock(submission_app, product["id"], 0)  # sold out before the queued sale synced
+
+    refused = client.post("/api/invoices/", headers=account["headers"], json=payload)
+    assert refused.status_code == 400
+    assert refused.get_json()["code"] == "SALE_REFUSED"
+
+    handed = _submit(client, account, payload)
+    assert handed.status_code == 201, handed.get_json()
+    late = handed.get_json()
+    assert late["refusal_code"] == "SALE_REFUSED"
+    assert "Insufficient stock" in late["refusal_detail"]
+    # The server's own check ran in a savepoint: nothing it did is kept.
+    with submission_app.app_context():
+        from models.invoice import Invoice
+        assert Invoice.query.count() == 0
+    assert _stock(submission_app, account, product["id"]) == 0.0
+
+    # Shift still open: recording is allowed once the cause is fixed, and the
+    # sale simply joins that shift, with no post-close adjustment.
+    _set_stock(submission_app, product["id"], 5)
+    recorded = client.post(f"/api/late-sales/{late['id']}/record", headers=account["headers"], json={})
+    assert recorded.status_code == 201, recorded.get_json()
+    invoice = recorded.get_json()["invoice"]
+    assert invoice["cashier_shift_id"] == account["shift_id"]
+    assert invoice["display_invoice_number"].endswith("000001")  # the check used no number
+    assert _shift(client, account, account["shift_id"])["reconciliation"]["adjustment_count"] == 0
+    assert _stock(submission_app, account, product["id"]) == 4.0
+
+
+def test_a_malformed_tin_is_handed_over_and_can_only_be_discarded(submission_app):
+    client = submission_app.test_client()
+    account = _account(client, "refusedtin")
+    product = _product(client, account)
+    payload = _payload(account, product["id"], buyer_tin="12345")
+
+    refused = client.post("/api/invoices/", headers=account["headers"], json=payload)
+    assert refused.get_json()["code"] == "BUYER_TIN_INVALID"
+    late = _submit(client, account, payload).get_json()
+    assert late["refusal_code"] == "SALE_REFUSED" and "Buyer TIN" in late["refusal_detail"]
+
+    url = f"/api/late-sales/{late['id']}"
+    still_bad = client.post(f"{url}/record", headers=account["headers"], json={})
+    assert still_bad.status_code == 400 and "Buyer TIN" in still_bad.get_json()["error"]
+    done = client.post(f"{url}/discard", headers=account["headers"], json={"reason": "Re-rung with the right TIN"})
+    assert done.status_code == 200

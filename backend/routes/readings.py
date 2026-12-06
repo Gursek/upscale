@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash
 
 from models.db import db
-from models.ejournal import EJournalEntry, XReading, ZReading
+from models.ejournal import EJournalEntry, SavedJournal, XReading, ZReading
 from models.invoice import Invoice, InvoiceItem
 from models.product import Product
 from models.user import User
@@ -30,6 +30,11 @@ from services.business_time import (
     to_business_iso,
 )
 from services.compliance import add_audit_event
+from services.ejournal import (
+    render_journal,
+    save_daily_journal,
+    saved_journal_to_dict,
+)
 from services.rbac import permission_required, roles_required
 from services.auth_context import current_membership, acting_user, business_account_id
 from services.tenant_scope import TenantScopeError, resolve_branch_id
@@ -58,13 +63,6 @@ def _report_breakdown(user_id, organization_id, branch_id, report_date, terminal
         "discount_amount": float(sum((invoice.discount_amount for invoice in active), Decimal("0"))),
         "net_total": float(sum((invoice.total_amount for invoice in active), Decimal("0"))),
     }
-
-
-def _journal_number(snapshot: dict) -> str:
-    """Invoice number as journalled: terminal code and full series number."""
-    number = snapshot.get("display_invoice_number") or snapshot.get("invoice_number", "")
-    code = snapshot.get("terminal_code") or (snapshot.get("seller") or {}).get("terminal_code")
-    return f"{code} {number}" if code else number
 
 
 def _terminal_fields(r) -> dict:
@@ -214,6 +212,12 @@ def create_x_reading():
     if data.get("date"):
         shift_date = datetime.strptime(data["date"], "%Y-%m-%d").date()
 
+    if closing_z_reading(membership.organization_id, branch_id, terminal.id, shift_date):
+        return jsonify({
+            "error": f"{terminal.code} is already closed for {shift_date} by its Z-Reading; "
+                     "the day's journal is saved. Use the Z-Reading instead."
+        }), 409
+
     reading, _ = generate_x_reading(user_id, membership, terminal, shift_date)
 
     db.session.add(EJournalEntry(
@@ -282,11 +286,15 @@ def create_z_reading():
         branch_id=branch_id,
         terminal_id=terminal.id,
         created_by_membership_id=membership.id,
-        entry_date=business_today(user.business_day_cutoff),
+        # The Z belongs to the day it closes, so it lands in that day's journal.
+        entry_date=business_date,
         entry_type="z_reading",
         reference_id=reading.id,
         snapshot_json=json.dumps(_z_to_dict(reading)),
     ))
+    db.session.flush()
+    # Freeze this terminal's journal for the day, in the same transaction.
+    saved_journal = save_daily_journal(user, terminal, reading)
     add_audit_event(
         user_id=user_id,
         entity_type="z_reading",
@@ -305,7 +313,10 @@ def create_z_reading():
             "error": f"Z-Reading already generated for {terminal.code} on {business_date}"
         }), 409
 
-    return jsonify(_z_to_dict(reading)), 201
+    return jsonify({
+        **_z_to_dict(reading),
+        "saved_journal": saved_journal_to_dict(saved_journal, terminal),
+    }), 201
 
 
 @readings_bp.route("/x", methods=["GET"])
@@ -541,111 +552,17 @@ def export_ejournal():
         entry_date=export_date,
     ).order_by(EJournalEntry.created_at, EJournalEntry.id).all()
 
-    lines = [
-        "=== E-JOURNAL ===",
-        f"Business: {user.business_name}",
-        f"TIN: {user.tin or ''}",
-        f"Date: {export_date.isoformat()}",
-        "=====================================",
-    ]
-    for entry in entries:
-        snapshot = json.loads(entry.snapshot_json)
-        entry_time = to_business_datetime(entry.created_at).strftime("%Y-%m-%d %H:%M:%S")
-        if entry.entry_type == "invoice":
-            lines.append(f"[INVOICE] #{_journal_number(snapshot)} {entry_time}")
-            seller = snapshot.get("seller") or {}
-            lines.append(
-                f"  Seller: {seller.get('registered_name', '')} | "
-                f"TIN: {seller.get('tin', '')}-{seller.get('branch_code', '')} | "
-                f"MIN: {seller.get('machine_identification_number', '')}"
-            )
-            if snapshot.get("buyer_name") or snapshot.get("buyer_tin"):
-                lines.append(
-                    f"  Buyer: {snapshot.get('buyer_name') or ''} | "
-                    f"TIN: {snapshot.get('buyer_tin') or ''} | "
-                    f"Address: {snapshot.get('buyer_address') or ''}"
-                )
-            for item in snapshot.get("items", []):
-                product = Product.query.filter_by(
-                    id=item.get("product_id"),
-                    organization_id=membership.organization_id,
-                ).first() if item.get("product_id") else None
-                unit = product.unit if product else "unit"
-                lines.append(
-                    f"  {item.get('description', '')} - {float(item.get('quantity', 0)):.3f}{unit} x "
-                    f"₱{float(item.get('unit_cost', 0)):,.2f} = ₱{float(item.get('line_total', 0)):,.2f} "
-                    f"[{str(item.get('tax_line_classification', '')).replace('_', '-').upper()}]"
-                )
-            lines.append(f"  TOTAL: ₱{float(snapshot.get('total_amount', 0)):,.2f}")
-            lines.append(
-                f"  VATable: ₱{float(snapshot.get('vatable_sales', 0)):,.2f} | "
-                f"VAT: ₱{float(snapshot.get('vat_amount', 0)):,.2f} | "
-                f"VAT-Exempt: ₱{float(snapshot.get('vat_exempt_sales', 0)):,.2f} | "
-                f"Zero-Rated: ₱{float(snapshot.get('zero_rated_sales', 0)):,.2f} | "
-                f"SSPT: ₱{float(snapshot.get('sspt_sales', 0)):,.2f}"
-            )
-            lines.append(
-                f"  Payment: CASH ₱{float(snapshot.get('cash_tendered', 0)):,.2f} | "
-                f"Change: ₱{float(snapshot.get('change_amount', 0)):,.2f} | "
-                f"Cashier: {snapshot.get('cashier_name') or ''}"
-            )
-            if snapshot.get("discount_amount", 0):
-                lines.append(
-                    f"  Discount: {snapshot.get('discount_type') or ''} | "
-                    f"Beneficiary: {snapshot.get('discount_beneficiary_name') or ''} | "
-                    f"ID: {snapshot.get('discount_id_no') or ''} | "
-                    f"Amount: ₱{float(snapshot.get('discount_amount', 0)):,.2f}"
-                )
-        elif entry.entry_type == "void":
-            slip = snapshot.get("void_document") or {}
-            slip_label = (
-                f" | Void slip {slip.get('terminal_code') or ''} {slip.get('display_void_number')}".replace("  ", " ")
-                if slip else ""
-            )
-            lines.append(f"[VOID] #{_journal_number(snapshot)} {entry_time}{slip_label}")
-            lines.append(f"  Reason: {snapshot.get('voided_reason') or snapshot.get('reason') or 'Not specified'}")
-            lines.append(f"  Voided By: {snapshot.get('voided_by') or ''}")
-        elif entry.entry_type == "return":
-            lines.append(
-                f"[RETURN] #{snapshot.get('terminal_code') or ''} "
-                f"{snapshot.get('display_return_number', '')} {entry_time}".replace("# ", "#")
-            )
-            lines.append(
-                f"  Invoice: {snapshot.get('invoice_register_label') or ''} | "
-                f"Refund: ₱{float(snapshot.get('refund_amount', 0)):,.2f} | "
-                f"Paid from: {snapshot.get('paid_from')} | By: {snapshot.get('processed_by') or ''}"
-            )
-            for line in snapshot.get("lines") or []:
-                lines.append(
-                    f"    {line.get('description')} x{line.get('quantity')}"
-                    f"{'' if line.get('restocked') else ' (written off)'}"
-                    f" ₱{float(line.get('refund_amount', 0)):,.2f}"
-                )
-            lines.append(f"  Reason: {snapshot.get('reason') or ''}")
-        elif entry.entry_type == "x_reading":
-            lines.append(f"[X-READING] {snapshot.get('terminal_code') or ''} {entry_time}".replace("  ", " "))
-            lines.append(
-                f"  Total Sales: ₱{float(snapshot.get('total_sales', 0)):,.2f} | "
-                f"Cash: ₱{float(snapshot.get('cash_sales', 0)):,.2f} | "
-                f"Transactions: {snapshot.get('transaction_count', 0)} | Voids: {snapshot.get('void_count', 0)}"
-            )
-        elif entry.entry_type == "z_reading":
-            lines.append(
-                f"[Z-READING] {snapshot.get('terminal_code') or ''} "
-                f"#{snapshot.get('z_counter', '')} {entry_time}".replace("  ", " ")
-            )
-            lines.append(
-                f"  Total Sales: ₱{float(snapshot.get('total_sales', 0)):,.2f} | "
-                f"Cash: ₱{float(snapshot.get('cash_sales', 0)):,.2f} | "
-                f"Accumulated: ₱{float(snapshot.get('accumulated_grand_total', 0)):,.2f} | "
-                f"Reset Counter: {snapshot.get('reset_counter', 0)}"
-            )
-        else:
-            lines.append(f"[{entry.entry_type.upper()}] {entry_time}")
-        lines.append("-------------------------------------")
-    lines.append("=====================================")
-
-    body = "\r\n".join(lines) + "\r\n"
+    # Live copy, rebuilt from the records for the whole branch. Each closed
+    # terminal-day is also kept as a saved journal (see /ejournal/saved).
+    body = render_journal(
+        [
+            f"Business: {user.business_name}",
+            f"TIN: {user.tin or ''}",
+            f"Date: {export_date.isoformat()}",
+            "LIVE COPY rebuilt from records; closed days are kept as saved journals per terminal",
+        ],
+        entries,
+    )
     add_audit_event(
         user_id=user_id,
         entity_type="e_journal",
@@ -761,4 +678,82 @@ def export_statutory_discounts():
         as_attachment=True,
         download_name=f"statutory-discount-books-{report_date.isoformat()}.xlsx",
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+def _saved_journal_query(branch_id=None):
+    membership = current_membership()
+    query = SavedJournal.query.filter_by(organization_id=membership.organization_id)
+    effective = resolve_branch_id(branch_id, required=False)
+    if effective is not None:
+        query = query.filter_by(branch_id=effective)
+    return query
+
+
+@readings_bp.route("/ejournal/saved", methods=["GET"])
+@jwt_required()
+@permission_required("reports")
+def list_saved_journals():
+    """Closed terminal-days, newest first (metadata only)."""
+    try:
+        query = _saved_journal_query(request.args.get("branch_id"))
+        if request.args.get("terminal_id"):
+            query = query.filter_by(terminal_id=int(request.args["terminal_id"]))
+        if request.args.get("start"):
+            query = query.filter(SavedJournal.business_date >= datetime.strptime(
+                request.args["start"], "%Y-%m-%d").date())
+        if request.args.get("end"):
+            query = query.filter(SavedJournal.business_date <= datetime.strptime(
+                request.args["end"], "%Y-%m-%d").date())
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    except ValueError:
+        return jsonify({"error": "Dates must use YYYY-MM-DD and terminal_id a number"}), 400
+    journals = query.order_by(
+        SavedJournal.business_date.desc(), SavedJournal.terminal_id
+    ).limit(400).all()
+    terminals = {
+        t.id: t for t in Terminal.query.filter(
+            Terminal.id.in_({j.terminal_id for j in journals} or {0})
+        ).all()
+    }
+    return jsonify([
+        saved_journal_to_dict(j, terminals.get(j.terminal_id)) for j in journals
+    ]), 200
+
+
+@readings_bp.route("/ejournal/saved/<int:journal_id>/download", methods=["GET"])
+@jwt_required()
+@permission_required("reports")
+def download_saved_journal(journal_id):
+    try:
+        saved = _saved_journal_query(request.args.get("branch_id")).filter_by(id=journal_id).first()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    if not saved:
+        return jsonify({"error": "Saved journal not found"}), 404
+    terminal = db.session.get(Terminal, saved.terminal_id)
+    add_audit_event(
+        user_id=business_account_id(),
+        entity_type="e_journal_file",
+        entity_id=saved.id,
+        action="download",
+        branch_id=saved.branch_id,
+        after={
+            "business_date": saved.business_date,
+            "terminal": terminal.code if terminal else saved.terminal_id,
+            "content_sha256": saved.content_sha256,
+        },
+    )
+    db.session.commit()
+    code = terminal.code if terminal else f"terminal-{saved.terminal_id}"
+    return Response(
+        saved.content,
+        mimetype="text/plain",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="ejournal-{saved.business_date.isoformat()}-{code}.txt"'
+            ),
+            "X-Content-SHA256": saved.content_sha256,
+        },
     )

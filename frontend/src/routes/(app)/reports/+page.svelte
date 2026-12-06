@@ -15,7 +15,7 @@
     } from "$lib/terminals";
     import {
         ArrowLeft, BookOpenText, ChevronDown, ChevronUp, Download,
-        FileBarChart, FileClock, Loader2, LockKeyhole, Play, ReceiptText
+        FileBarChart, FileClock, Loader2, LockKeyhole, Play, ReceiptText, ShieldCheck, ShieldAlert
     } from "lucide-svelte";
 
     let activeTab = $state("daily");
@@ -28,6 +28,10 @@
     let selectedDate = $state(phDateString());
     let journalStartDate = $state(phDateString());
     let journalEndDate = $state(phDateString());
+    let savedJournals = $state<any[]>([]);
+    let savedLoading = $state(false);
+    let verifying = $state(false);
+    let integrity = $state<{ valid: boolean; checked_journals: number; problems: any[] } | null>(null);
     let expandedZ = $state<number | null>(null);
     let expandedX = $state<number | null>(null);
     let zDialogOpen = $state(false);
@@ -174,6 +178,51 @@
             flash(e.message, true);
         } finally {
             xLoading = false;
+        }
+    }
+
+    async function loadSavedJournals() {
+        if (journalEndDate < journalStartDate) return;
+        savedLoading = true;
+        try {
+            savedJournals = await apiJson<any[]>(
+                `/readings/ejournal/saved?start=${journalStartDate}&end=${journalEndDate}`
+            );
+        } catch (e: any) {
+            flash(e.message, true);
+        } finally {
+            savedLoading = false;
+        }
+    }
+
+    $effect(() => {
+        if (activeTab === "journal" && journalStartDate && journalEndDate) loadSavedJournals();
+    });
+
+    function savedJournalName(journal: any) {
+        const terminal = journal.terminal_code ? `-${journal.terminal_code}` : "";
+        return `ejournal-${journal.business_date}${terminal}.txt`;
+    }
+
+    function journalTerminal(problem: any) {
+        const match = savedJournals.find((journal) => journal.terminal_id === problem.terminal_id);
+        return match?.terminal_code ?? `Terminal #${problem.terminal_id}`;
+    }
+
+    async function verifyIntegrity() {
+        verifying = true;
+        try {
+            // A failed check answers 409 with the same body, so read it either way.
+            const response = await apiFetch("/compliance/ejournal-integrity");
+            const data = await response.json();
+            if (!response.ok && !Array.isArray(data.problems)) {
+                throw new Error(data.error || "Integrity check failed");
+            }
+            integrity = data;
+        } catch (e: any) {
+            flash(e.message, true);
+        } finally {
+            verifying = false;
         }
     }
 
@@ -378,8 +427,80 @@
                         <div class="flex flex-col sm:flex-row sm:items-end gap-3">
                             <div class="space-y-1"><label for="journal-start" class="text-xs font-medium">Start date</label><Input id="journal-start" type="date" bind:value={journalStartDate} /></div>
                             <div class="space-y-1"><label for="journal-end" class="text-xs font-medium">End date</label><Input id="journal-end" type="date" bind:value={journalEndDate} /></div>
-                            <Button onclick={downloadJournalRange}><Download /> Download E-Journal (.txt)</Button>
+                            <Button variant="outline" onclick={downloadJournalRange}><Download /> Live copy (.txt)</Button>
                         </div>
+                        <p class="text-xs text-muted-foreground">The live copy is rebuilt from the current records. Each terminal's closed days are kept below as saved journals, written once at its Z-Reading.</p>
+                    </section>
+
+                    <section class="bg-background border rounded-xl p-5 space-y-4">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <h2 class="font-semibold">Saved journals</h2>
+                                <p class="text-sm text-muted-foreground mt-1">One file per terminal per closed day, in the date range above. Saved files cannot be changed.</p>
+                            </div>
+                            <Button variant="outline" onclick={verifyIntegrity} disabled={verifying}>
+                                {#if verifying}<Loader2 class="animate-spin" />{:else}<ShieldCheck />{/if}
+                                Verify integrity
+                            </Button>
+                        </div>
+
+                        {#if integrity}
+                            {#if integrity.valid}
+                                <div class="flex items-center gap-2 rounded-lg border border-green-500/30 bg-green-500/10 px-3 py-2 text-sm text-green-700">
+                                    <ShieldCheck class="size-4 shrink-0" />
+                                    All {integrity.checked_journals} saved {integrity.checked_journals === 1 ? "journal matches" : "journals match"} their records and chain.
+                                </div>
+                            {:else}
+                                <div class="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive space-y-1">
+                                    <div class="flex items-center gap-2 font-medium">
+                                        <ShieldAlert class="size-4 shrink-0" />
+                                        {integrity.problems.length} {integrity.problems.length === 1 ? "problem" : "problems"} in {integrity.checked_journals} saved journals
+                                    </div>
+                                    <ul class="list-disc pl-6">
+                                        {#each integrity.problems as problem}
+                                            <li>{journalTerminal(problem)}, {problem.business_date}: {problem.problem}</li>
+                                        {/each}
+                                    </ul>
+                                </div>
+                            {/if}
+                        {/if}
+
+                        {#if savedLoading}
+                            <div class="flex justify-center py-6"><Loader2 class="size-5 animate-spin text-muted-foreground" /></div>
+                        {:else if savedJournals.length === 0}
+                            <p class="text-sm text-muted-foreground py-4 text-center">No closed days in this range yet. A journal is saved when a terminal's Z-Reading is generated.</p>
+                        {:else}
+                            <div class="overflow-x-auto">
+                                <Table.Root>
+                                    <Table.Header>
+                                        <Table.Row>
+                                            <Table.Head>Business date</Table.Head>
+                                            <Table.Head>Terminal</Table.Head>
+                                            <Table.Head class="text-right">Entries</Table.Head>
+                                            <Table.Head>Saved</Table.Head>
+                                            <Table.Head>SHA-256</Table.Head>
+                                            <Table.Head></Table.Head>
+                                        </Table.Row>
+                                    </Table.Header>
+                                    <Table.Body>
+                                        {#each savedJournals as journal (journal.id)}
+                                            <Table.Row>
+                                                <Table.Cell class="font-medium">{journal.business_date}</Table.Cell>
+                                                <Table.Cell>{journal.terminal_code ?? "—"}{#if journal.terminal_name}<span class="text-muted-foreground">&nbsp;· {journal.terminal_name}</span>{/if}</Table.Cell>
+                                                <Table.Cell class="text-right tabular-nums">{journal.entry_count}</Table.Cell>
+                                                <Table.Cell class="text-muted-foreground whitespace-nowrap">{journal.created_at ? formatDateTime(journal.created_at) : "—"}</Table.Cell>
+                                                <Table.Cell><code class="text-xs text-muted-foreground" title={journal.content_sha256}>{journal.content_sha256.slice(0, 12)}…</code></Table.Cell>
+                                                <Table.Cell class="text-right">
+                                                    <Button size="sm" variant="ghost" onclick={() => downloadFile(`/readings/ejournal/saved/${journal.id}/download`, savedJournalName(journal))}>
+                                                        <Download /> Download
+                                                    </Button>
+                                                </Table.Cell>
+                                            </Table.Row>
+                                        {/each}
+                                    </Table.Body>
+                                </Table.Root>
+                            </div>
+                        {/if}
                     </section>
                 </Tabs.Content>
 

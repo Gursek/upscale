@@ -14,7 +14,7 @@ from models.product import Product
 from models.branch_product import BranchProduct
 from models.supplier import Supplier
 from models.invoice import Invoice, InvoiceItem
-from models.ejournal import EJournalEntry, XReading, ZReading
+from models.ejournal import EJournalEntry, SavedJournal, XReading, ZReading
 from models.audit_log import AuditLog
 from models.scale_reading import ScaleReading
 from models.sales_document import VoidDocument, ReturnDocument, ReturnLine

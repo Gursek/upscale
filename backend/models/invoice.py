@@ -58,6 +58,9 @@ class Invoice(db.Model):
     discount_beneficiary_name = db.Column(db.String(150))
     discount_beneficiary_tin = db.Column(db.String(20))
     discount_amount = db.Column(db.Numeric(10, 2), default=0)
+    # Gross of the lines the statutory discount applied to (NULL before
+    # per-line discounts: the whole subtotal).
+    discount_base = db.Column(db.Numeric(10, 2))
     vat_deduction = db.Column(db.Numeric(10, 2), default=0)
 
     status = db.Column(db.String(10), default="active")
@@ -165,4 +168,9 @@ class InvoiceItem(db.Model):
 
     # Resolved at time of sale based on product.tax_classification + seller's vat_status
     tax_line_classification = db.Column(db.String(15), nullable=False)
+    # Frozen at sale time. NULL on lines sold before per-line discounts, whose
+    # invoice discount was spread over the whole sale.
+    statutory_discount_eligible = db.Column(db.Boolean)
+    # This line's share of the invoice's discount plus VAT deduction.
+    discount_deduction = db.Column(db.Numeric(10, 2))
     # possible values: 'vatable', 'vat_exempt', 'zero_rated', 'sspt'

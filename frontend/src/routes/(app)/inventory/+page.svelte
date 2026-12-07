@@ -81,6 +81,7 @@
         stock_quantity: "",
         low_stock_threshold: "",
         tax_classification: "exempt",
+        statutory_discount_eligible: true,
         image_url: "",
         image_storage_path: null as string | null,
     });
@@ -336,6 +337,7 @@
             pricing_type: "per_kg", price: "", unit: "kg",
             sku: "", stock_quantity: "", low_stock_threshold: "",
             tax_classification: "exempt",
+            statutory_discount_eligible: true,
             image_url: "",
             image_storage_path: null,
         };
@@ -357,6 +359,7 @@
             stock_quantity: String(product.stock_quantity),
             low_stock_threshold: String(product.low_stock_threshold),
             tax_classification: product.tax_classification,
+            statutory_discount_eligible: product.statutory_discount_eligible !== false,
             image_url: product.image_url ?? "",
             image_storage_path: product.image_storage_path ?? null,
         };
@@ -1037,6 +1040,18 @@
                     <Input id="sku" placeholder="e.g. SARD-001" bind:value={form.sku} />
                 </div>
             {/if}
+
+            <label class="flex items-start gap-3 rounded-lg border px-3 py-2.5 text-sm">
+                <input
+                    type="checkbox"
+                    class="mt-0.5 size-4 accent-primary"
+                    bind:checked={form.statutory_discount_eligible}
+                />
+                <span>
+                    <span class="block font-medium">Qualifies for SC, PWD, NAAC and Solo Parent discounts</span>
+                    <span class="block text-xs text-muted-foreground">Untick for items the law excludes from these discounts. Only ticked items are discounted at the counter.</span>
+                </span>
+            </label>
 
         </div>
 

@@ -75,6 +75,7 @@ def _product_to_dict(p: Product, branch_product: BranchProduct) -> dict:
         "stock_quantity": float(branch_product.stock_quantity),
         "low_stock_threshold": float(branch_product.low_stock_threshold),
         "tax_classification": p.tax_classification,
+        "statutory_discount_eligible": p.statutory_discount_eligible is not False,
         # Storage-backed images are resolved through the authenticated endpoint
         # below so signed capability URLs never enter audit snapshots.
         "image_url": p.image_url if not p.image_storage_path else None,
@@ -317,6 +318,7 @@ def create_product():
         stock_quantity=validated.get("stock_quantity", 0),
         low_stock_threshold=validated.get("low_stock_threshold", 0),
         tax_classification=validated.get("tax_classification") or _default_tax_classification(validated["category"]),
+        statutory_discount_eligible=validated.get("statutory_discount_eligible", True),
         image_storage_path=image_storage_path,
     )
     db.session.add(product)
@@ -372,7 +374,7 @@ def update_product(product_id):
 
     for field in ["name", "category", "cut_type", "pricing_type", "price", "unit",
                    "sku", "low_stock_threshold", "tax_classification",
-                   "is_active"]:
+                   "statutory_discount_eligible", "is_active"]:
         if field in data:
             setattr(product, field, validated[field] if field in validated else data[field])
     if "image_storage_path" in data:

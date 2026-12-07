@@ -39,7 +39,11 @@ from services.business_time import (
     utc_now_naive,
 )
 from services.compliance import add_audit_event, canonical_json, seller_snapshot
-from services.discounts import compute_statutory_discount, statutory_discount_label
+from services.discounts import (
+    NoEligibleItemsError,
+    compute_line_discounts,
+    statutory_discount_label,
+)
 from services.tax_ids import TaxIdError, normalize_tin
 from services.rbac import permission_required, roles_required
 from services.auth_context import current_membership, acting_user, business_account_id
@@ -194,6 +198,7 @@ def _invoice_to_dict(inv: Invoice) -> dict:
         "discount_label": statutory_discount_label(inv.discount_type),
         "discount_amount": float(inv.discount_amount),
         "vat_deduction": float(inv.vat_deduction or 0),
+        "discount_base": float(inv.discount_base) if inv.discount_base is not None else None,
         "status": inv.status,
         "voided_at": to_business_iso(inv.voided_at),
         "voided_reason": inv.voided_reason,
@@ -209,6 +214,10 @@ def _invoice_to_dict(inv: Invoice) -> dict:
                 "unit_cost": float(item.unit_cost),
                 "line_total": float(item.line_total),
                 "tax_line_classification": item.tax_line_classification,
+                "statutory_discount_eligible": item.statutory_discount_eligible,
+                "discount_deduction": (
+                    float(item.discount_deduction) if item.discount_deduction is not None else None
+                ),
             }
             for item in inv.items
         ],
@@ -322,6 +331,7 @@ def _issue_invoice(
             "unit_cost": unit_cost,
             "line_total": line_total,
             "tax_line_classification": tax_cls,
+            "eligible": bool(product.statutory_discount_eligible),
         })
         products_to_update.append((product, branch_product, qty))
 
@@ -333,14 +343,13 @@ def _issue_invoice(
 
     discount_type = data.get("discount_type") or None
     try:
-        discount = compute_statutory_discount(
-            discount_type,
-            totals["subtotal"],
-            totals["vatable_sales"],
-            totals["vat_amount"],
-        )
+        discount = compute_line_discounts(discount_type, line_items)
+    except NoEligibleItemsError as exc:
+        raise InvoiceIssueError(str(exc), 400) from exc
     except ValueError:
         raise InvoiceIssueError("Select a valid statutory discount type", 400)
+    for li, deduction in zip(line_items, discount["line_deductions"]):
+        li["discount_deduction"] = deduction
 
     if discount["discount_type"]:
         if not (data.get("discount_id_no") or "").strip():
@@ -409,6 +418,7 @@ def _issue_invoice(
         discount_beneficiary_name=(data.get("discount_beneficiary_name") or "").strip() or None,
         discount_beneficiary_tin=beneficiary_tin,
         discount_amount=discount_amount,
+        discount_base=discount["discount_base"] if discount["discount_type"] else None,
         vat_deduction=vat_deduction,
         status="active",
     )
@@ -425,6 +435,8 @@ def _issue_invoice(
             unit_cost=li["unit_cost"],
             line_total=li["line_total"],
             tax_line_classification=li["tax_line_classification"],
+            statutory_discount_eligible=li["eligible"],
+            discount_deduction=li["discount_deduction"],
         )
         db.session.add(item)
 
@@ -996,6 +1008,8 @@ def _receipt_tax_lines(data: dict, vat_status: str | None) -> list[tuple[str, fl
         ("SSPT Sales", data["sspt_sales"], not is_vat),
     ]
     if data["discount_amount"]:
+        if data.get("discount_base") is not None:
+            lines.append(("Discount-Eligible Sales", data["discount_base"], True))
         lines.append((f"Discount ({data['discount_label']})", data["discount_amount"], True))
     lines.append(("VAT Deduction", data["vat_deduction"], is_vat and bool(data["discount_amount"])))
     return [(label, amount) for label, amount, always in lines if always or amount]
@@ -1006,9 +1020,13 @@ def _invoice_html(invoice: Invoice, reprint: bool) -> str:
     seller = data["seller"]
     vat_label = "VAT REG TIN" if seller.get("vat_status") == "vat" else "NON-VAT REG TIN"
     branch_code = seller.get("branch_code") or "00000"
+    discounted = bool(invoice.discount_amount and invoice.discount_amount > 0)
+    # Mark the lines the statutory discount was computed on. Older invoices
+    # recorded no per-line eligibility, so they print without marks.
+    marks = discounted and any(item["statutory_discount_eligible"] for item in data["items"])
     item_rows = "".join(
         "<tr>"
-        f"<td>{escape(item['description'])}</td>"
+        f"<td>{escape(item['description'])}{' *' if marks and item['statutory_discount_eligible'] else ''}</td>"
         f"<td>{item['quantity']:.3f}</td>"
         f"<td>{item['unit_cost']:,.2f}</td>"
         f"<td>{item['line_total']:,.2f}</td>"
@@ -1030,14 +1048,16 @@ def _invoice_html(invoice: Invoice, reprint: bool) -> str:
             f"{escape(invoice.buyer_address or '')}</section>"
         )
     discount_section = ""
-    if invoice.discount_amount and invoice.discount_amount > 0:
+    if discounted:
         discount_section = (
             "<section><strong>STATUTORY DISCOUNT</strong><br>"
             f"Type: {escape((invoice.discount_type or '').replace('_', ' ').upper())}"
             f" ({escape(data['discount_label'] or '')})<br>"
             f"Beneficiary: {escape(invoice.discount_beneficiary_name or '')}<br>"
             f"TIN: {escape(invoice.discount_beneficiary_tin or '')}<br>"
-            f"ID No.: {escape(invoice.discount_id_no or '')}<br><br>"
+            f"ID No.: {escape(invoice.discount_id_no or '')}<br>"
+            + ("* Item qualifies for the discount<br>" if marks else "")
+            + "<br>"
             "Signature: ______________________________</section>"
         )
     totals_rows = "".join(

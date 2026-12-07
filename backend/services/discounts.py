@@ -96,3 +96,65 @@ def compute_statutory_discount(discount_type, subtotal, vatable_sales, vat_amoun
         "total_deduction": total_deduction,
         "discountable_base": discountable_base,
     }
+
+
+VAT_DIVISOR = Decimal("1.12")
+
+
+def _line_vat(line) -> Decimal:
+    if line["tax_line_classification"] != "vatable":
+        return Decimal("0")
+    amount = Decimal(str(line["line_total"]))
+    return amount - amount / VAT_DIVISOR
+
+
+def compute_line_discounts(discount_type, lines) -> dict:
+    """The statutory discount on the eligible lines only.
+
+    lines: [{"line_total", "tax_line_classification", "eligible"}, ...]. The
+    invoice-level amounts are computed exactly as for a whole invoice, but over
+    the eligible lines; when every line is eligible the result is unchanged.
+    The total deduction (discount plus any VAT deduction) is then shared out:
+    each eligible line gets its own share, rounded to the cent, with any
+    rounding remainder on the largest line so the shares add up exactly.
+    "line_deductions" lists one amount per input line (0 for ineligible ones).
+    """
+    eligible = [line.get("eligible", True) for line in lines]
+    eligible_subtotal = sum(
+        (Decimal(str(line["line_total"])) for line, ok in zip(lines, eligible) if ok),
+        Decimal("0"),
+    )
+    eligible_vat = sum((_line_vat(line) for line, ok in zip(lines, eligible) if ok), Decimal("0"))
+    discount = compute_statutory_discount(
+        discount_type, eligible_subtotal, eligible_subtotal - eligible_vat, eligible_vat
+    )
+    discount["discount_base"] = _money(eligible_subtotal) if discount["discount_type"] else Decimal("0.00")
+    if not discount["discount_type"]:
+        discount["line_deductions"] = [Decimal("0.00")] * len(lines)
+        return discount
+    if eligible_subtotal <= 0:
+        raise NoEligibleItemsError("None of the items in this sale qualify for the statutory discount")
+
+    rate = STATUTORY_DISCOUNT_RATES[discount["discount_type"]]
+    vat_exempt = discount["discount_type"] in {"senior_citizen", "pwd"}
+    shares = []
+    for line, ok in zip(lines, eligible):
+        if not ok:
+            shares.append(Decimal("0.00"))
+            continue
+        amount = Decimal(str(line["line_total"]))
+        vat = _line_vat(line) if vat_exempt else Decimal("0")
+        shares.append(_money((amount - vat) * rate + vat))
+    remainder = discount["total_deduction"] - sum(shares, Decimal("0.00"))
+    if remainder:
+        largest = max(
+            (index for index, ok in enumerate(eligible) if ok),
+            key=lambda index: Decimal(str(lines[index]["line_total"])),
+        )
+        shares[largest] += remainder
+    discount["line_deductions"] = shares
+    return discount
+
+
+class NoEligibleItemsError(ValueError):
+    pass

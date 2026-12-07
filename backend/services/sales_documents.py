@@ -105,11 +105,24 @@ def _previous_returns(invoice_id):
     return ReturnDocument.query.filter_by(invoice_id=invoice_id).all()
 
 
+def _refunded_per_item(invoice_id) -> dict:
+    """Amount already refunded per invoice item."""
+    rows = db.session.query(
+        ReturnLine.invoice_item_id, db.func.sum(ReturnLine.refund_amount)
+    ).join(ReturnDocument, ReturnDocument.id == ReturnLine.return_document_id).filter(
+        ReturnDocument.invoice_id == invoice_id
+    ).group_by(ReturnLine.invoice_item_id).all()
+    return {item_id: money(total) for item_id, total in rows}
+
+
 def compute_return(invoice: Invoice, requested_lines) -> dict:
     """Validate the requested lines and work out the refund.
 
-    Each line's refund is its gross amount scaled by what the customer
-    actually paid (total after statutory discount / subtotal). Tax lines are
+    Each line's refund is what the customer paid for it: its gross less the
+    statutory discount recorded on that line at sale time. Invoices issued
+    before per-line discounts were recorded scale every line by total paid /
+    subtotal instead. A return that takes back the last of a line refunds
+    exactly what is left of it. Tax lines are
     reversed in proportion to the returned gross of their classification.
     The return that takes back the last of the sale refunds exactly what is
     left, so rounding never leaves a cent over or short.
@@ -145,17 +158,27 @@ def compute_return(invoice: Invoice, requested_lines) -> dict:
     subtotal = money(invoice.subtotal)
     total_paid = money(invoice.total_amount)
     ratio = (total_paid / subtotal) if subtotal > 0 else Decimal("0")
+    per_line = all(item.discount_deduction is not None for item in invoice.items)
+    refunded_before = _refunded_per_item(invoice.id) if per_line else {}
 
     lines = []
     for item_id, quantity in wanted.items():
         item = items[item_id]
         item_qty = Decimal(str(item.quantity))
         gross = money(Decimal(str(item.line_total)) * quantity / item_qty)
+        if per_line:
+            net = money(item.line_total) - money(item.discount_deduction)
+            if already.get(item_id, Decimal("0")) + quantity == item_qty:
+                refund = net - refunded_before.get(item_id, Decimal("0.00"))
+            else:
+                refund = money(net * quantity / item_qty)
+        else:
+            refund = money(gross * ratio)
         lines.append({
             "item": item,
             "quantity": quantity,
             "gross": gross,
-            "refund": money(gross * ratio),
+            "refund": refund,
             "restock": restock[item_id],
         })
 

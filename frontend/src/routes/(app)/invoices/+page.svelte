@@ -553,6 +553,9 @@
                         {#if Number(item.returned_quantity) > 0}
                             <p class="text-xs text-amber-700 -mt-1">{item.returned_quantity} returned</p>
                         {/if}
+                        {#if selectedInvoice.discount_amount > 0 && item.statutory_discount_eligible === false}
+                            <p class="text-xs text-muted-foreground -mt-1">No statutory discount</p>
+                        {/if}
                     {/each}
                 </div>
 
@@ -584,10 +587,22 @@
                         </div>
                     {/if}
                     {#if selectedInvoice.discount_amount > 0}
+                        {#if selectedInvoice.discount_base != null}
+                            <div class="flex justify-between text-muted-foreground">
+                                <span>Discount-Eligible Sales</span>
+                                <span>₱{Number(selectedInvoice.discount_base).toFixed(2)}</span>
+                            </div>
+                        {/if}
                         <div class="flex justify-between text-muted-foreground">
                             <span>Discount ({selectedInvoice.discount_label ?? selectedInvoice.discount_type?.toUpperCase()})</span>
                             <span>-₱{Number(selectedInvoice.discount_amount).toFixed(2)}</span>
                         </div>
+                        {#if Number(selectedInvoice.vat_deduction) > 0}
+                            <div class="flex justify-between text-muted-foreground">
+                                <span>VAT Deduction</span>
+                                <span>-₱{Number(selectedInvoice.vat_deduction).toFixed(2)}</span>
+                            </div>
+                        {/if}
                     {/if}
                 </div>
 

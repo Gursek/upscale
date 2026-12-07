@@ -60,6 +60,11 @@ def validate_product_payload(
             raise ValueError("tax_classification: must be one of exempt, standard")
         validated["tax_classification"] = data["tax_classification"]
 
+    if "statutory_discount_eligible" in data:
+        if not isinstance(data["statutory_discount_eligible"], bool):
+            raise ValueError("statutory_discount_eligible: must be true or false")
+        validated["statutory_discount_eligible"] = data["statutory_discount_eligible"]
+
     if "unit" in data:
         if data["unit"] not in ALLOWED_PRODUCT_UNITS:
             raise ValueError("unit: must be one of kg, pcs, pack, box, bottle, sachet")

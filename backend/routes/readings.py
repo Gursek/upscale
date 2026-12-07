@@ -623,14 +623,14 @@ def export_statutory_discounts():
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     headers = [
         "Invoice No.", "Date/Time", "Beneficiary", "TIN", "ID No.",
-        "Gross Sales", "Discount", "Net Sales", "Status",
+        "Gross Sales", "Eligible Sales", "Discount", "VAT Deduction", "Net Sales", "Status",
     ]
     for discount_type, label in labels.items():
         ws = wb.create_sheet(label[:31])
-        ws.merge_cells("A1:I1")
+        ws.merge_cells("A1:K1")
         ws["A1"] = user.business_name
         ws["A1"].font = Font(size=14, bold=True)
-        ws.merge_cells("A2:I2")
+        ws.merge_cells("A2:K2")
         ws["A2"] = f"{label} Sales Book - {report_date.isoformat()}"
         ws["A2"].font = Font(bold=True)
         for column, value in enumerate(headers, start=1):
@@ -647,16 +647,19 @@ def export_statutory_discounts():
                 invoice.discount_beneficiary_tin or "",
                 invoice.discount_id_no or "",
                 float(invoice.subtotal),
+                # Older invoices discounted the whole sale.
+                float(invoice.discount_base if invoice.discount_base is not None else invoice.subtotal),
                 float(invoice.discount_amount),
+                float(invoice.vat_deduction or 0),
                 float(invoice.total_amount),
                 invoice.status,
             ]
             for column, value in enumerate(values, start=1):
                 cell = ws.cell(row_index, column, value)
                 cell.border = border
-                if column in (6, 7, 8):
+                if column in (6, 7, 8, 9, 10):
                     cell.number_format = '"PHP" #,##0.00'
-        widths = (15, 22, 28, 18, 20, 16, 16, 16, 12)
+        widths = (15, 22, 28, 18, 20, 16, 16, 16, 16, 16, 12)
         for column, width in enumerate(widths, start=1):
             ws.column_dimensions[get_column_letter(column)].width = width
         ws.freeze_panes = "A5"

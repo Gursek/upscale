@@ -153,30 +153,34 @@
         naac: "National Athlete · 20%",
         solo_parent: "Solo Parent · 10%",
     };
-    let estimatedVatAmount = $derived.by(() => {
+    // Statutory discounts apply only to products marked eligible (the server
+    // recomputes and has the final word). Older cached products lack the
+    // flag; treat them as eligible, as the server's default does.
+    function isDiscountEligible(productId: number) {
+        const product = products.find((candidate) => candidate.id === productId);
+        return product?.statutory_discount_eligible !== false;
+    }
+    let eligibleItems = $derived(cartItems.filter((item) => isDiscountEligible(item.product_id)));
+    let eligibleTotal = $derived(eligibleItems.reduce((sum, item) => sum + item.line_total, 0));
+    let ineligibleCount = $derived(cartItems.length - eligibleItems.length);
+    let eligibleVatAmount = $derived.by(() => {
         if (user?.vat_status !== "vat") return 0;
-        return cartItems.reduce((sum, item) => {
+        return eligibleItems.reduce((sum, item) => {
             const product = products.find((candidate) => candidate.id === item.product_id);
             if (product?.tax_classification !== "standard") return sum;
             return sum + (item.line_total - item.line_total / 1.12);
         }, 0);
     });
-    let estimatedDiscountAmount = $derived.by(() => {
-        if (!discountType) return 0;
-        if (discountType === "senior_citizen" || discountType === "pwd") {
-            return Math.max(0, total - estimatedVatAmount) * 0.20;
+    function estimateDeduction(type: string) {
+        if (type === "senior_citizen" || type === "pwd") {
+            return Math.max(0, eligibleTotal - eligibleVatAmount) * 0.20 + eligibleVatAmount;
         }
-        if (discountType === "naac") return total * 0.20;
-        if (discountType === "solo_parent") return total * 0.10;
+        if (type === "naac") return eligibleTotal * 0.20;
+        if (type === "solo_parent") return eligibleTotal * 0.10;
         return 0;
-    });
-    let estimatedVatDeduction = $derived(
-        discountType === "senior_citizen" || discountType === "pwd"
-            ? estimatedVatAmount
-            : 0
-    );
+    }
     let estimatedTotalDeduction = $derived(
-        Number((estimatedDiscountAmount + estimatedVatDeduction).toFixed(2))
+        discountType ? Number(estimateDeduction(discountType).toFixed(2)) : 0
     );
     let payableTotal = $derived(Math.max(0, total - estimatedTotalDeduction));
     let changeAmount = $derived(Math.max(0, (Number(cashTendered) || 0) - payableTotal));
@@ -1210,6 +1214,9 @@
                                     <p class="text-muted-foreground text-[11px] mt-0.5">
                                         {item.quantity}{item.unit} × ₱{item.unit_cost.toFixed(2)}
                                     </p>
+                                    {#if discountType && !isDiscountEligible(item.product_id)}
+                                        <p class="text-[11px] text-amber-700 mt-0.5">No statutory discount</p>
+                                    {/if}
                                 </div>
                                 <div class="ml-auto flex shrink-0 items-center gap-1.5">
                                     {#if item.pricing_type === "fixed"}
@@ -1395,6 +1402,9 @@
                                         <p class="text-muted-foreground text-xs mt-0.5">
                                             {item.quantity}{item.unit} × ₱{item.unit_cost.toFixed(2)}
                                         </p>
+                                        {#if discountType && !isDiscountEligible(item.product_id)}
+                                            <p class="text-xs text-amber-700 mt-0.5">No statutory discount</p>
+                                        {/if}
                                     </div>
                                     <div class="ml-auto flex shrink-0 items-center gap-2">
                                         {#if item.pricing_type === "fixed"}
@@ -1549,14 +1559,14 @@
 
             {#if discountDraftType}
                 <div class="rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-                    Estimated deduction: <span class="font-semibold text-foreground">₱{(
-                        discountDraftType === "senior_citizen" || discountDraftType === "pwd"
-                            ? Math.max(0, total - estimatedVatAmount) * 0.20 +
-                                estimatedVatAmount
-                            : discountDraftType === "naac"
-                                ? total * 0.20
-                                : total * 0.10
-                    ).toFixed(2)}</span>
+                    Estimated deduction: <span class="font-semibold text-foreground">₱{estimateDeduction(discountDraftType).toFixed(2)}</span>
+                    {#if ineligibleCount > 0}
+                        <span class="mt-1 block">
+                            {eligibleItems.length === 0
+                                ? "None of the items in this cart qualify for the discount."
+                                : `Applies to ₱${eligibleTotal.toFixed(2)} of the cart; ${ineligibleCount} ${ineligibleCount === 1 ? "item doesn't" : "items don't"} qualify.`}
+                        </span>
+                    {/if}
                     <span class="mt-1 block">The server verifies the final amount when the sale is completed.</span>
                 </div>
             {/if}

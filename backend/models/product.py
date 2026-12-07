@@ -26,6 +26,11 @@ class Product(db.Model):
     low_stock_threshold = db.Column(db.Numeric(10, 3), default=0)
 
     tax_classification = db.Column(db.String(15), default="exempt")  # 'vatable','exempt','zero_rated'
+    # Whether SC/PWD/NAAC/Solo Parent discounts apply to this product (e.g.
+    # off for liquor or items already on promo). Frozen onto each sale line.
+    statutory_discount_eligible = db.Column(
+        db.Boolean, nullable=False, default=True, server_default=db.true()
+    )
 
     image_url = db.Column(db.String(255))
     # Canonical object lookup. Legacy image_url remains during the compatibility

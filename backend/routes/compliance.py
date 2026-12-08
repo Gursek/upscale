@@ -115,33 +115,7 @@ def run_integrity_checks_now():
     return jsonify({"last_run": result}), 201
 
 
-@compliance_bp.route("/audit-log/export", methods=["GET"])
-@jwt_required()
-@permission_required("compliance")
-def export_audit_log():
-    user_id = business_account_id()
-    membership = current_membership()
-    date_value = request.args.get("date")
-    try:
-        branch_id = resolve_branch_id(request.args.get("branch_id"), required=False)
-    except TenantScopeError as exc:
-        return jsonify({"error": str(exc)}), exc.status_code
-    query = AuditLog.query.filter_by(organization_id=membership.organization_id)
-    if branch_id is not None:
-        query = query.filter_by(branch_id=branch_id)
-    if date_value:
-        try:
-            selected_date = datetime.strptime(date_value, "%Y-%m-%d").date()
-        except ValueError:
-            return jsonify({"error": "date must use YYYY-MM-DD format"}), 400
-        user = User.query.get(user_id)
-        start_dt, end_dt = business_day_utc_bounds(selected_date, user.business_day_cutoff)
-        query = query.filter(
-            AuditLog.created_at >= start_dt,
-            AuditLog.created_at <= end_dt,
-        )
-    entries = query.order_by(AuditLog.id).all()
-
+def build_audit_log_workbook(entries) -> BytesIO:
     wb = Workbook()
     ws = wb.active
     ws.title = "Activity Log"
@@ -180,6 +154,37 @@ def export_audit_log():
     output = BytesIO()
     wb.save(output)
     output.seek(0)
+    return output
+
+
+@compliance_bp.route("/audit-log/export", methods=["GET"])
+@jwt_required()
+@permission_required("compliance")
+def export_audit_log():
+    user_id = business_account_id()
+    membership = current_membership()
+    date_value = request.args.get("date")
+    try:
+        branch_id = resolve_branch_id(request.args.get("branch_id"), required=False)
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    query = AuditLog.query.filter_by(organization_id=membership.organization_id)
+    if branch_id is not None:
+        query = query.filter_by(branch_id=branch_id)
+    if date_value:
+        try:
+            selected_date = datetime.strptime(date_value, "%Y-%m-%d").date()
+        except ValueError:
+            return jsonify({"error": "date must use YYYY-MM-DD format"}), 400
+        user = User.query.get(user_id)
+        start_dt, end_dt = business_day_utc_bounds(selected_date, user.business_day_cutoff)
+        query = query.filter(
+            AuditLog.created_at >= start_dt,
+            AuditLog.created_at <= end_dt,
+        )
+    entries = query.order_by(AuditLog.id).all()
+
+    output = build_audit_log_workbook(entries)
     suffix = date_value or "all"
     add_audit_event(
         user_id=user_id,

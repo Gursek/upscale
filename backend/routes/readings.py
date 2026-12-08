@@ -369,21 +369,9 @@ def _category_breakdown(user_id, organization_id, branch_id, business_date, term
     return [(category or "uncategorized", Decimal(str(total or 0))) for category, total in rows]
 
 
-@readings_bp.route("/z/<int:reading_id>/export", methods=["GET"])
-@jwt_required()
-@permission_required("reports")
-def export_z_reading(reading_id):
-    user_id = business_account_id()
-    try:
-        reading = _reading_query(ZReading).filter_by(id=reading_id).first()
-    except TenantScopeError as exc:
-        return jsonify({"error": str(exc)}), exc.status_code
-    if not reading:
-        return jsonify({"error": "Z-Reading not found"}), 404
-
-    user = User.query.get(user_id)
+def build_z_reading_workbook(user, reading) -> BytesIO:
     categories = _category_breakdown(
-        user_id, reading.organization_id, reading.branch_id, reading.business_date,
+        user.id, reading.organization_id, reading.branch_id, reading.business_date,
         reading.terminal_id,
     )
     wb = Workbook()
@@ -423,7 +411,7 @@ def export_z_reading(reading_id):
     ws["A6"].alignment = Alignment(horizontal="center")
 
     breakdown = _report_breakdown(
-        user_id, reading.organization_id, reading.branch_id, reading.business_date,
+        user.id, reading.organization_id, reading.branch_id, reading.business_date,
         reading.terminal_id,
     )
     summary = [
@@ -507,6 +495,23 @@ def export_z_reading(reading_id):
     output = BytesIO()
     wb.save(output)
     output.seek(0)
+    return output
+
+
+@readings_bp.route("/z/<int:reading_id>/export", methods=["GET"])
+@jwt_required()
+@permission_required("reports")
+def export_z_reading(reading_id):
+    user_id = business_account_id()
+    try:
+        reading = _reading_query(ZReading).filter_by(id=reading_id).first()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    if not reading:
+        return jsonify({"error": "Z-Reading not found"}), 404
+
+    user = User.query.get(user_id)
+    output = build_z_reading_workbook(user, reading)
     add_audit_event(
         user_id=user_id,
         entity_type="z_reading",
@@ -581,34 +586,7 @@ def export_ejournal():
     )
 
 
-@readings_bp.route("/statutory-discounts/export", methods=["GET"])
-@jwt_required()
-@permission_required("reports")
-def export_statutory_discounts():
-    user_id = business_account_id()
-    membership = current_membership()
-    requested_date = request.args.get("date")
-    try:
-        branch_id = resolve_branch_id(request.args.get("branch_id"), required=True)
-        report_date = (
-            datetime.strptime(requested_date, "%Y-%m-%d").date()
-            if requested_date
-            else business_today(User.query.get(user_id).business_day_cutoff)
-        )
-    except TenantScopeError as exc:
-        return jsonify({"error": str(exc)}), exc.status_code
-    except ValueError:
-        return jsonify({"error": "date must use YYYY-MM-DD format"}), 400
-
-    user = User.query.get(user_id)
-    start_dt, end_dt = business_day_utc_bounds(report_date, user.business_day_cutoff)
-    invoices = Invoice.query.filter(
-        Invoice.organization_id == membership.organization_id,
-        Invoice.branch_id == branch_id,
-        Invoice.date_time >= start_dt,
-        Invoice.date_time <= end_dt,
-        Invoice.discount_amount > 0,
-    ).order_by(Invoice.date_time).all()
+def build_statutory_discount_book(user, report_date, invoices) -> BytesIO:
     labels = {
         "senior_citizen": "Senior Citizen",
         "pwd": "Persons with Disability",
@@ -667,6 +645,38 @@ def export_statutory_discounts():
     output = BytesIO()
     wb.save(output)
     output.seek(0)
+    return output
+
+
+@readings_bp.route("/statutory-discounts/export", methods=["GET"])
+@jwt_required()
+@permission_required("reports")
+def export_statutory_discounts():
+    user_id = business_account_id()
+    membership = current_membership()
+    requested_date = request.args.get("date")
+    try:
+        branch_id = resolve_branch_id(request.args.get("branch_id"), required=True)
+        report_date = (
+            datetime.strptime(requested_date, "%Y-%m-%d").date()
+            if requested_date
+            else business_today(User.query.get(user_id).business_day_cutoff)
+        )
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    except ValueError:
+        return jsonify({"error": "date must use YYYY-MM-DD format"}), 400
+
+    user = User.query.get(user_id)
+    start_dt, end_dt = business_day_utc_bounds(report_date, user.business_day_cutoff)
+    invoices = Invoice.query.filter(
+        Invoice.organization_id == membership.organization_id,
+        Invoice.branch_id == branch_id,
+        Invoice.date_time >= start_dt,
+        Invoice.date_time <= end_dt,
+        Invoice.discount_amount > 0,
+    ).order_by(Invoice.date_time).all()
+    output = build_statutory_discount_book(user, report_date, invoices)
     add_audit_event(
         user_id=user_id,
         entity_type="statutory_discount_report",

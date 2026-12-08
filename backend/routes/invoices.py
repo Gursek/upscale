@@ -678,32 +678,7 @@ def list_invoices():
     }), 200
 
 
-@invoices_bp.route("/export", methods=["GET"])
-@jwt_required()
-@permission_required("invoices", "reports")
-def export_invoices():
-    user_id = business_account_id()
-    date_value = request.args.get("date")
-    if not date_value:
-        return jsonify({"error": "date is required"}), 400
-    try:
-        selected_date = datetime.strptime(date_value, "%Y-%m-%d").date()
-    except ValueError:
-        return jsonify({"error": "date must use YYYY-MM-DD format"}), 400
-
-    user = User.query.get(user_id)
-    start_dt, end_dt = business_day_utc_bounds(selected_date, user.business_day_cutoff)
-    try:
-        branch_id = resolve_branch_id(
-            request.args.get("branch_id"), required=False
-        )
-        query = _invoice_query(branch_id)
-    except TenantScopeError as exc:
-        return jsonify({"error": str(exc)}), exc.status_code
-    invoices = query.filter(
-        Invoice.date_time >= start_dt,
-        Invoice.date_time <= end_dt,
-    ).options(selectinload(Invoice.items)).order_by(Invoice.date_time).all()
+def build_invoice_register(user, selected_date, invoices) -> BytesIO:
     wb = Workbook()
     ws = wb.active
     ws.title = "Invoices and Voids"
@@ -802,6 +777,36 @@ def export_invoices():
     output = BytesIO()
     wb.save(output)
     output.seek(0)
+    return output
+
+
+@invoices_bp.route("/export", methods=["GET"])
+@jwt_required()
+@permission_required("invoices", "reports")
+def export_invoices():
+    user_id = business_account_id()
+    date_value = request.args.get("date")
+    if not date_value:
+        return jsonify({"error": "date is required"}), 400
+    try:
+        selected_date = datetime.strptime(date_value, "%Y-%m-%d").date()
+    except ValueError:
+        return jsonify({"error": "date must use YYYY-MM-DD format"}), 400
+
+    user = User.query.get(user_id)
+    start_dt, end_dt = business_day_utc_bounds(selected_date, user.business_day_cutoff)
+    try:
+        branch_id = resolve_branch_id(
+            request.args.get("branch_id"), required=False
+        )
+        query = _invoice_query(branch_id)
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    invoices = query.filter(
+        Invoice.date_time >= start_dt,
+        Invoice.date_time <= end_dt,
+    ).options(selectinload(Invoice.items)).order_by(Invoice.date_time).all()
+    output = build_invoice_register(user, selected_date, invoices)
     add_audit_event(
         user_id=user_id,
         entity_type="invoice_register",

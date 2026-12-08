@@ -85,6 +85,9 @@
         sync();
         wideQuery.addEventListener("change", sync);
         phoneQuery.addEventListener("change", sync);
+        // The Dashboard's voids card links here filtered to voided sales.
+        const linkedStatus = new URLSearchParams(location.search).get("status");
+        if (linkedStatus === "voided" || linkedStatus === "active") statusFilter = linkedStatus;
         void loadInvoices();
         return () => {
             wideQuery.removeEventListener("change", sync);

@@ -142,7 +142,12 @@
         }
     }
 
-    onMount(loadReports);
+    onMount(() => {
+        // The Dashboard's discounts card opens the Discount books tab.
+        const linkedTab = new URLSearchParams(location.search).get("tab");
+        if (linkedTab && tabs.some((tab) => tab.value === linkedTab)) activeTab = linkedTab;
+        void loadReports();
+    });
 
     function phDateString(value = new Date()) {
         return new Intl.DateTimeFormat("en-CA", {

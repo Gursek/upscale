@@ -61,7 +61,7 @@
         };
     };
 
-    type Supplier = { id: number; name: string };
+    type Supplier = { id: number; name: string; branch_id?: number | null };
     type Product = { id: number; name: string; unit: string; stock_quantity: number };
     type Terminal = { id: number; name: string; code: string };
     type Shift = {
@@ -131,6 +131,12 @@
     const monthStart = today.slice(0, 8) + "01";
 
     const supplierFilter = page.url.searchParams.get("supplier_id") ?? "";
+    // Suppliers' "Record purchase" lands here to file a delivery from that supplier,
+    // then goes back to Suppliers once it's saved.
+    const purchaseFor = page.url.searchParams.get("record") === "purchase"
+        ? page.url.searchParams.get("for_supplier") ?? ""
+        : "";
+    let returnToSuppliers = $state(false);
     let filters = $state({
         // A supplier's history opens on all dates; the general list on this month.
         start: supplierFilter ? "" : monthStart,
@@ -199,9 +205,28 @@
             return;
         }
         void loadExpenses();
-        void loadLookups();
         void loadBranches();
+        void loadLookups().then(() => {
+            if (purchaseFor) openPurchase(purchaseFor);
+        });
     });
+
+    function openPurchase(supplierId: string) {
+        const supplier = suppliers.find((s) => String(s.id) === supplierId);
+        openCreate();
+        form.category = "stock_purchase";
+        form.items = [blankItem()];
+        if (supplier) {
+            form.supplier_id = String(supplier.id);
+            if (supplier.branch_id) expenseBranch = String(supplier.branch_id);
+        }
+        returnToSuppliers = true;
+        // A reload shouldn't reopen the form.
+        const url = new URL(page.url);
+        url.searchParams.delete("record");
+        url.searchParams.delete("for_supplier");
+        history.replaceState(history.state, "", url);
+    }
 
     function money(value: number | null | undefined) {
         return `₱${Number(value ?? 0).toLocaleString("en-PH", {
@@ -298,6 +323,7 @@
     let multiBranch = $derived(needsBranchPick($branchState));
 
     function openCreate() {
+        returnToSuppliers = false;
         form = blankForm();
         receiptFile = null;
         createError = "";
@@ -390,6 +416,10 @@
             }
             createOpen = false;
             const restocked = created.items.filter((item) => item.restocked).length;
+            if (returnToSuppliers) {
+                await goto(`/suppliers?purchase_saved=1&restocked=${restocked}`);
+                return;
+            }
             flash(
                 restocked
                     ? `Expense saved and ${restocked} product${restocked > 1 ? "s" : ""} restocked`

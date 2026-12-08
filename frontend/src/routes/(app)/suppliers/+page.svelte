@@ -7,10 +7,12 @@
     import { Label } from "$lib/components/ui/label";
     import * as Dialog from "$lib/components/ui/dialog";
     import * as AlertDialog from "$lib/components/ui/alert-dialog";
+    import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
+    import { page } from "$app/state";
     import PageHeader from "$lib/components/PageHeader.svelte";
     import {
         Plus, Pencil, Archive, RotateCcw, Trash2,
-        Loader2, Users, Search, Phone, Package, MapPin, Wallet
+        Loader2, Users, Search, Wallet, Ellipsis, PackagePlus
     } from "lucide-svelte";
     import { auth } from "$lib/stores/auth";
     import { can } from "$lib/permissions";
@@ -84,8 +86,24 @@
         const token = localStorage.getItem("access_token");
         if (!token) { goto("/login"); return; }
         void loadBranches();
+        // Back from recording a purchase on the Expenses page.
+        if (page.url.searchParams.get("purchase_saved")) {
+            const restocked = Number(page.url.searchParams.get("restocked") ?? 0);
+            flash(restocked
+                ? `Purchase saved and ${restocked} product${restocked > 1 ? "s" : ""} restocked`
+                : "Purchase saved");
+            history.replaceState(history.state, "", "/suppliers");
+        }
         await loadSuppliers();
     });
+
+    function recordPurchase(supplier: Supplier) {
+        goto(`/expenses?record=purchase&for_supplier=${supplier.id}`);
+    }
+
+    function shortDate(value: string) {
+        return new Date(`${value}T00:00:00`).toLocaleDateString("en-PH", { month: "short", day: "numeric" });
+    }
 
     async function loadSuppliers() {
         loading = true;
@@ -210,175 +228,131 @@
         <div class="bg-green-500/10 text-green-700 text-sm px-4 py-2 text-center" role="status">{successMessage}</div>
     {/if}
 
-    <div class="max-w-4xl mx-auto p-4 space-y-4">
-        {#if canSeeExpenses && totalSpent > 0}
-            <div class="bg-background rounded-xl border p-4 flex items-center gap-3">
-                <Wallet class="size-5 text-primary" />
-                <div class="flex-1">
-                    <p class="text-xs text-muted-foreground">Recorded spend across all suppliers</p>
-                    <p class="font-semibold tabular-nums">{money(totalSpent)}</p>
-                </div>
-                <Button variant="outline" size="sm" onclick={() => goto("/expenses")}>Open expenses</Button>
+    <div class="mx-auto max-w-6xl space-y-4 p-4">
+        <div class="flex flex-wrap items-center gap-2">
+            <div class="flex rounded-lg border bg-background p-0.5" role="group" aria-label="Show">
+                {#each [["active", `Active (${suppliers.length})`], ["archived", `Archived (${archivedSuppliers.length})`]] as [value, label]}
+                    <button
+                        class="h-8 shrink-0 whitespace-nowrap rounded-md px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring
+                            {activeTab === value ? 'bg-primary font-semibold text-primary-foreground' : 'text-foreground/80 hover:bg-muted'}"
+                        aria-pressed={activeTab === value}
+                        onclick={() => (activeTab = value as typeof activeTab)}
+                    >{label}</button>
+                {/each}
             </div>
-        {/if}
-
-        <div class="flex flex-col sm:flex-row gap-3">
-            <div class="relative flex-1">
-                <Search class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
-                <Input
-                    placeholder="Search suppliers..."
-                    bind:value={searchQuery}
-                    class="pl-9"
-                    aria-label="Search suppliers"
-                />
+            <div class="relative min-w-48 flex-1">
+                <Search class="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input placeholder="Search name, contact or products" bind:value={searchQuery} class="h-9 pl-9" aria-label="Search suppliers" />
             </div>
-            <div class="flex rounded-md border overflow-hidden text-sm">
-                <button
-                    onclick={() => activeTab = "active"}
-                    class="px-4 py-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring
-                        {activeTab === 'active' ? 'bg-primary text-primary-foreground' : 'bg-background hover:bg-muted'}"
-                    aria-pressed={activeTab === "active"}
-                >
-                    Active ({suppliers.length})
-                </button>
-                <button
-                    onclick={() => activeTab = "archived"}
-                    class="px-4 py-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring
-                        {activeTab === 'archived' ? 'bg-primary text-primary-foreground' : 'bg-background hover:bg-muted'}"
-                    aria-pressed={activeTab === "archived"}
-                >
-                    Archived ({archivedSuppliers.length})
-                </button>
-            </div>
+            {#if canSeeExpenses && totalSpent > 0}
+                <a href="/expenses" class="flex h-9 items-center gap-2 rounded-lg border bg-background px-3 text-sm hover:bg-muted">
+                    <Wallet class="size-4 text-primary" />
+                    <span class="text-muted-foreground">Spent with suppliers</span>
+                    <span class="font-semibold tabular-nums">{money(totalSpent)}</span>
+                </a>
+            {/if}
         </div>
 
         {#if loading}
-            <div class="flex items-center justify-center h-40">
+            <div class="flex h-40 items-center justify-center">
                 <Loader2 class="size-6 animate-spin text-muted-foreground" />
             </div>
-        {:else}
-            {#if activeTab === "active"}
-                {#if filteredSuppliers.length === 0}
-                    <div class="flex flex-col items-center justify-center h-40 gap-2 text-muted-foreground">
-                        <Users class="size-8" />
-                        <p class="text-sm">No suppliers yet</p>
+        {:else if activeTab === "active"}
+            {#if filteredSuppliers.length === 0}
+                <div class="flex h-40 flex-col items-center justify-center gap-2 rounded-xl border bg-background text-muted-foreground">
+                    <Users class="size-8" />
+                    <p class="text-sm">{suppliers.length === 0 ? "No suppliers yet" : "No suppliers match your search"}</p>
+                    {#if suppliers.length === 0}
                         <Button variant="outline" size="sm" onclick={openCreateDialog}>Add your first supplier</Button>
+                    {/if}
+                </div>
+            {:else}
+                <div class="overflow-hidden rounded-xl border bg-background">
+                    <div class="hidden grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_8rem_9rem_auto] gap-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground md:grid">
+                        <span>Supplier</span><span>Contact</span><span>Terms</span><span class="text-right">Spent</span><span class="w-[11.5rem]"><span class="sr-only">Actions</span></span>
                     </div>
-                {:else}
-                    <ul class="space-y-2" aria-label="Active suppliers">
+                    <ul class="divide-y" aria-label="Active suppliers">
                         {#each filteredSuppliers as supplier (supplier.id)}
-                        <li class="bg-background rounded-xl border overflow-hidden">
-                        <button
-                            class="w-full p-4 flex items-center gap-4 hover:bg-muted/50 transition-colors text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            onclick={() => openEditDialog(supplier)}
-                            aria-label="Edit {supplier.name}"
-                            >
-                                <div class="bg-primary/10 rounded-full p-2 shrink-0">
-                                    <Users class="size-5 text-primary" />
-                                </div>
-                                <div class="flex-1 min-w-0">
-                                    <p class="font-medium text-sm">
-                                        {supplier.name}
-                                        {#if multiBranch}<span class="text-xs font-normal text-muted-foreground">· {branchName($branchState, supplier.branch_id)}</span>{/if}
+                            <li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 py-3
+                                md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_8rem_9rem_auto]">
+                                <div class="min-w-0">
+                                    <button class="max-w-full truncate text-left text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                                        onclick={() => openEditDialog(supplier)}>{supplier.name}</button>
+                                    <p class="truncate text-xs text-muted-foreground">
+                                        {[multiBranch ? branchName($branchState, supplier.branch_id) : "", supplier.products_supplied ?? ""].filter(Boolean).join(" · ") || "—"}
                                     </p>
-                                    <div class="flex flex-col gap-0.5 mt-1 text-xs text-muted-foreground">
-                                        {#if supplier.contact_info}
-                                            <span class="flex items-center gap-1">
-                                                <Phone class="size-3 shrink-0" />
-                                                {supplier.contact_info}
-                                            </span>
-                                        {/if}
-                                        {#if supplier.address}
-                                            <span class="flex items-center gap-1">
-                                                <MapPin class="size-3 shrink-0" />
-                                                <span class="truncate">{supplier.address}</span>
-                                            </span>
-                                        {/if}
-                                        {#if supplier.tin || supplier.payment_terms}
-                                            <span>
-                                                {#if supplier.tin}TIN {supplier.tin}{/if}
-                                                {#if supplier.tin && supplier.payment_terms} · {/if}
-                                                {#if supplier.payment_terms}Terms: {supplier.payment_terms}{/if}
-                                            </span>
-                                        {/if}
-                                        {#if supplier.products_supplied}
-                                            <span class="flex items-start gap-1">
-                                                <Package class="size-3 shrink-0 mt-0.5" />
-                                                <span class="line-clamp-2">{supplier.products_supplied}</span>
-                                            </span>
-                                        {/if}
-                                    </div>
                                 </div>
-                                {#if canSeeExpenses && (supplier.expense_count ?? 0) > 0}
-                                    <div class="text-right shrink-0">
+                                <div class="col-span-2 row-start-2 min-w-0 text-xs text-muted-foreground md:col-span-1 md:row-start-auto md:text-sm md:text-foreground">
+                                    <p class="truncate">{supplier.contact_info || "No contact saved"}<span class="md:hidden">{supplier.payment_terms ? ` · ${supplier.payment_terms}` : ""}</span></p>
+                                    {#if supplier.address}<p class="truncate text-xs text-muted-foreground">{supplier.address}</p>{/if}
+                                </div>
+                                <div class="hidden min-w-0 md:block">
+                                    <p class="truncate text-sm">{supplier.payment_terms || "—"}</p>
+                                    {#if supplier.tin}<p class="truncate text-xs text-muted-foreground">TIN {supplier.tin}</p>{/if}
+                                </div>
+                                <div class="text-right">
+                                    {#if canSeeExpenses && (supplier.expense_count ?? 0) > 0}
                                         <p class="text-sm font-semibold tabular-nums">{money(supplier.total_spent ?? 0)}</p>
                                         <p class="text-xs text-muted-foreground">
-                                            {supplier.expense_count} record{supplier.expense_count === 1 ? "" : "s"}
-                                            {#if supplier.last_expense_date}· last {new Date(`${supplier.last_expense_date}T00:00:00`).toLocaleDateString([], { month: "short", day: "numeric" })}{/if}
+                                            {supplier.expense_count} purchase{supplier.expense_count === 1 ? "" : "s"}{supplier.last_expense_date ? ` · last ${shortDate(supplier.last_expense_date)}` : ""}
                                         </p>
-                                    </div>
-                                {/if}
-                                <div class="flex items-center gap-1 shrink-0">
+                                    {:else if canSeeExpenses}
+                                        <p class="text-xs text-muted-foreground">No purchases yet</p>
+                                    {/if}
+                                </div>
+                                <div class="col-span-2 flex items-center justify-end gap-1 md:col-span-1">
                                     {#if canSeeExpenses}
-                                        <Button variant="ghost" size="icon"
-                                            aria-label="Expenses for {supplier.name}"
-                                            title="Expense history"
-                                            onclick={(e) => { e.stopPropagation(); goto(`/expenses?supplier_id=${supplier.id}`); }}>
-                                            <Wallet class="size-4" />
+                                        <Button variant="outline" size="sm" class="h-9" onclick={() => recordPurchase(supplier)}>
+                                            <PackagePlus class="size-4" /> Record purchase
                                         </Button>
                                     {/if}
-                                    <Button variant="ghost" size="icon"
-                                        aria-label="Edit {supplier.name}"
-                                        onclick={(e) => { e.stopPropagation(); openEditDialog(supplier); }}>
-                                        <Pencil class="size-4" />
-                                    </Button>
-                                    <Button variant="ghost" size="icon"
-                                        aria-label="Archive {supplier.name}"
-                                        onclick={(e) => { e.stopPropagation(); selectedSupplier = supplier; archiveDialogOpen = true; }}>
-                                        <Archive class="size-4" />
-                                    </Button>
-                                </div>
-                        </button>
-                         </li>
-                        {/each}
-                    </ul>
-                {/if}
-
-            {:else}
-                {#if filteredArchived.length === 0}
-                    <div class="flex flex-col items-center justify-center h-40 gap-2 text-muted-foreground">
-                        <Archive class="size-8" />
-                        <p class="text-sm">No archived suppliers</p>
-                    </div>
-                {:else}
-                    <ul class="space-y-2" aria-label="Archived suppliers">
-                        {#each filteredArchived as supplier (supplier.id)}
-                            <li class="bg-background rounded-xl border border-dashed p-4 flex items-center gap-4 opacity-75">
-                                <div class="bg-muted rounded-full p-2 shrink-0">
-                                    <Users class="size-5 text-muted-foreground" />
-                                </div>
-                                <div class="flex-1 min-w-0">
-                                    <p class="font-medium text-sm line-through text-muted-foreground">{supplier.name}</p>
-                                    <p class="text-xs text-muted-foreground mt-0.5">
-                                        Archived {supplier.archived_at ? new Date(supplier.archived_at).toLocaleDateString() : ""}
-                                    </p>
-                                </div>
-                                <div class="flex items-center gap-1 shrink-0">
-                                    <Button variant="ghost" size="icon"
-                                        aria-label="Restore {supplier.name}"
-                                        onclick={() => restoreSupplier(supplier)}>
-                                        <RotateCcw class="size-4" />
-                                    </Button>
-                                    <Button variant="ghost" size="icon"
-                                        aria-label="Permanently delete {supplier.name}"
-                                        onclick={() => { selectedSupplier = supplier; deleteDialogOpen = true; }}>
-                                        <Trash2 class="size-4 text-destructive" />
-                                    </Button>
+                                    <DropdownMenu.Root>
+                                        <DropdownMenu.Trigger>
+                                            {#snippet child({ props })}
+                                                <Button {...props} variant="ghost" size="icon" class="size-9" aria-label="More actions for {supplier.name}">
+                                                    <Ellipsis class="size-4" />
+                                                </Button>
+                                            {/snippet}
+                                        </DropdownMenu.Trigger>
+                                        <DropdownMenu.Content>
+                                            <DropdownMenu.Item onSelect={() => openEditDialog(supplier)}><Pencil /> Edit supplier</DropdownMenu.Item>
+                                            {#if canSeeExpenses}
+                                                <DropdownMenu.Item onSelect={() => goto(`/expenses?supplier_id=${supplier.id}`)}><Wallet /> Purchase history</DropdownMenu.Item>
+                                            {/if}
+                                            <DropdownMenu.Separator />
+                                            <DropdownMenu.Item variant="destructive" onSelect={() => { selectedSupplier = supplier; archiveDialogOpen = true; }}><Archive /> Archive</DropdownMenu.Item>
+                                        </DropdownMenu.Content>
+                                    </DropdownMenu.Root>
                                 </div>
                             </li>
                         {/each}
                     </ul>
-                {/if}
+                </div>
+            {/if}
+        {:else}
+            {#if filteredArchived.length === 0}
+                <div class="flex h-40 flex-col items-center justify-center gap-2 rounded-xl border bg-background text-muted-foreground">
+                    <Archive class="size-8" />
+                    <p class="text-sm">No archived suppliers</p>
+                </div>
+            {:else}
+                <ul class="divide-y overflow-hidden rounded-xl border bg-background" aria-label="Archived suppliers">
+                    {#each filteredArchived as supplier (supplier.id)}
+                        <li class="flex items-center gap-3 px-4 py-3">
+                            <div class="min-w-0 flex-1">
+                                <p class="truncate text-sm font-medium text-muted-foreground line-through">{supplier.name}</p>
+                                <p class="text-xs text-muted-foreground">Archived {supplier.archived_at ? new Date(supplier.archived_at).toLocaleDateString("en-PH") : ""}</p>
+                            </div>
+                            <Button variant="outline" size="sm" class="h-9" onclick={() => restoreSupplier(supplier)}>
+                                <RotateCcw class="size-4" /> Restore
+                            </Button>
+                            <Button variant="ghost" size="icon" class="size-9" aria-label="Permanently delete {supplier.name}"
+                                onclick={() => { selectedSupplier = supplier; deleteDialogOpen = true; }}>
+                                <Trash2 class="size-4 text-destructive" />
+                            </Button>
+                        </li>
+                    {/each}
+                </ul>
             {/if}
         {/if}
     </div>

@@ -48,7 +48,7 @@
         }
     }
 
-    function openNew() {
+    export function openNew() {
         form = defaultPeriod();
         formError = "";
         existingRunId = null;
@@ -100,8 +100,7 @@
         <div class="flex justify-center h-32 items-center"><Loader2 class="size-6 animate-spin text-muted-foreground" /></div>
     {:else if runs.length === 0}
         <div class="bg-background rounded-xl border p-8 text-center text-sm text-muted-foreground space-y-2">
-            <p>No pay runs yet.</p>
-            <p>Add employees and columns first, then start a pay run for the cutoff.</p>
+            <p>No pay runs yet. Start one for the current cutoff.</p>
         </div>
     {:else}
         <ul class="space-y-2">

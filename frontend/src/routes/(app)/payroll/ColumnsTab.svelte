@@ -68,6 +68,9 @@
     let unusedTemplates = $derived(templates.filter((t) => !columns.some((c) => c.name === t.name)));
     let computed = $derived(form.method === "percent" || form.method === "bracket");
 
+    // Lets the page's setup checklist notice new columns.
+    let { onChanged }: { onChanged?: () => void } = $props();
+
     onMount(load);
 
     async function load() {
@@ -133,6 +136,7 @@
             }
             dialogOpen = false;
             await load();
+            onChanged?.();
         } catch (e: any) {
             formError = e.message;
         } finally {
@@ -147,6 +151,7 @@
             removeOpen = false;
             dialogOpen = false;
             await load();
+            onChanged?.();
         } catch (e: any) {
             formError = e.message;
             removeOpen = false;

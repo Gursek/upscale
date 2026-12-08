@@ -45,6 +45,9 @@
 
     let visible = $derived(employees.filter((e) => showInactive || e.status === "active"));
 
+    // Lets the page's setup checklist notice new employees.
+    let { onChanged }: { onChanged?: () => void } = $props();
+
     onMount(() => {
         void loadBranches();
         void load();
@@ -64,7 +67,7 @@
         }
     }
 
-    function openNew() {
+    export function openNew() {
         editing = null;
         form = blank();
         formError = "";
@@ -125,6 +128,7 @@
             }
             dialogOpen = false;
             await load();
+            onChanged?.();
         } catch (e: any) {
             formError = e.message;
         } finally {

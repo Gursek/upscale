@@ -7,6 +7,10 @@ from sqlalchemy import func, or_
 
 from models.db import db
 from models.invoice import Invoice
+from models.cashier_shift import CashierShift
+from models.membership import Membership
+from models.sales_document import ReturnDocument, VoidDocument
+from models.terminal import Terminal
 from models.branch_product import BranchProduct
 from models.product import Product
 from models.user import User
@@ -19,6 +23,8 @@ from services.business_time import (
     to_business_iso,
 )
 from services.auth_context import current_membership, acting_user, business_account_id
+from services.discounts import statutory_discount_label
+from services.permissions import has_permission
 from services.rbac import permission_required
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 
@@ -50,6 +56,37 @@ def get_dashboard():
     if branch_id is not None:
         today_invoices = [invoice for invoice in today_invoices if invoice.branch_id == branch_id]
     today_sales = sum((invoice.total_amount for invoice in today_invoices), Decimal("0"))
+
+    def scoped(query, model):
+        query = query.filter(model.organization_id == membership.organization_id)
+        return query.filter(model.branch_id == branch_id) if branch_id is not None else query
+
+    yesterday_start, yesterday_end = business_day_utc_bounds(
+        today - timedelta(days=1), user.business_day_cutoff
+    )
+    yesterday_sales = scoped(Invoice.query, Invoice).filter(
+        Invoice.status == "active",
+        Invoice.date_time >= yesterday_start,
+        Invoice.date_time <= yesterday_end,
+    ).with_entities(func.coalesce(func.sum(Invoice.total_amount), 0)).scalar()
+
+    # Void and return slips issued today, the same slips the Z-Reading counts.
+    voids = scoped(VoidDocument.query, VoidDocument).filter(
+        VoidDocument.created_at >= start_today, VoidDocument.created_at <= end_today,
+    ).with_entities(func.count(VoidDocument.id), func.coalesce(func.sum(VoidDocument.amount), 0)).one()
+    refunds = scoped(ReturnDocument.query, ReturnDocument).filter(
+        ReturnDocument.created_at >= start_today, ReturnDocument.created_at <= end_today,
+    ).with_entities(
+        func.count(ReturnDocument.id), func.coalesce(func.sum(ReturnDocument.refund_amount), 0)
+    ).one()
+
+    discounts_by_type = {}
+    for invoice in today_invoices:
+        if invoice.discount_type and invoice.discount_amount:
+            label = statutory_discount_label(invoice.discount_type) or invoice.discount_type
+            entry = discounts_by_type.setdefault(label, {"label": label, "count": 0, "amount": Decimal("0")})
+            entry["count"] += 1
+            entry["amount"] += invoice.discount_amount
 
     low_stock_query = (
         db.session.query(Product, BranchProduct)
@@ -116,24 +153,56 @@ def get_dashboard():
     for bucket_start, duration, label_format in buckets:
         bucket_end = bucket_start + duration
         query_start, query_end = local_interval_to_utc(bucket_start, bucket_end)
-        total = sum((
-            invoice.total_amount for invoice in Invoice.query.filter(
-                Invoice.organization_id == membership.organization_id,
-                Invoice.status == "active",
-                Invoice.date_time >= query_start,
-                Invoice.date_time < query_end,
-                *([Invoice.branch_id == branch_id] if branch_id is not None else []),
-            ).all()
-        ), Decimal("0"))
+        count, total = scoped(Invoice.query, Invoice).filter(
+            Invoice.status == "active",
+            Invoice.date_time >= query_start,
+            Invoice.date_time < query_end,
+        ).with_entities(func.count(Invoice.id), func.coalesce(func.sum(Invoice.total_amount), 0)).one()
         chart.append({
             "label": bucket_start.strftime(label_format),
             "start": bucket_start.strftime("%Y-%m-%d %H:%M:%S"),
             "total": float(total),
+            "count": count,
         })
+
+    payload_extra = {}
+    # What should be in each open drawer. Only for people who may close shifts:
+    # cashiers count their drawer blind.
+    if has_permission(membership, "shifts"):
+        from routes.cashier_shifts import expected_drawer_cash
+
+        drawers = []
+        for shift in scoped(CashierShift.query, CashierShift).filter(
+            CashierShift.status == "open"
+        ).order_by(CashierShift.terminal_id).all():
+            terminal = db.session.get(Terminal, shift.terminal_id)
+            cashier = db.session.get(Membership, shift.cashier_membership_id) if shift.cashier_membership_id else None
+            drawers.append({
+                "shift_id": shift.id,
+                "terminal_code": terminal.code if terminal else None,
+                "terminal_name": terminal.name if terminal else None,
+                "cashier_name": cashier.user.actor_label if cashier and cashier.user else None,
+                "expected_cash": float(expected_drawer_cash(shift)),
+            })
+        payload_extra["drawer_cash"] = {
+            "total": round(sum(d["expected_cash"] for d in drawers), 2),
+            "open_shifts": drawers,
+        }
 
     return jsonify({
         "today_sales": float(today_sales),
         "transaction_count": len(today_invoices),
+        "yesterday_sales": float(yesterday_sales),
+        "voids_today": {"count": voids[0], "amount": float(voids[1])},
+        "refunds_today": {"count": refunds[0], "amount": float(refunds[1])},
+        "discounts_today": {
+            "count": sum(entry["count"] for entry in discounts_by_type.values()),
+            "amount": float(sum((entry["amount"] for entry in discounts_by_type.values()), Decimal("0"))),
+            "by_type": [
+                {**entry, "amount": float(entry["amount"])}
+                for entry in sorted(discounts_by_type.values(), key=lambda e: -e["amount"])
+            ],
+        },
         "business_date": today.isoformat(),
         "low_stock_count": low_stock_count,
         "out_of_stock_count": out_of_stock_count,
@@ -162,4 +231,5 @@ def get_dashboard():
         ],
         "sales_range": range_name,
         "sales_series": chart,
+        **payload_extra,
     }), 200

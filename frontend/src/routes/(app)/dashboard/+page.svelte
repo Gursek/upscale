@@ -12,9 +12,9 @@
     import * as Dialog from "$lib/components/ui/dialog";
     import { subscribeQueuedRequests } from "$lib/offline-queue";
     import {
-        AlertTriangle, Beef, Carrot, Check, CircleCheck, Clock3, CloudOff, CloudUpload, FileBarChart, Fish,
-        Loader2, Package, PackageX, ReceiptText, RefreshCw, ShoppingBag,
-        ShoppingCart, Truck, Wifi
+        AlertTriangle, BadgePercent, Banknote, Beef, Carrot, Check, CircleCheck, Clock3, CloudOff, CloudUpload,
+        FileBarChart, Fish, Loader2, Package, PackageX, ReceiptText, RefreshCw, ShoppingBag,
+        ShoppingCart, TrendingDown, TrendingUp, Truck, Undo2, Wifi
     } from "lucide-svelte";
 
     let loading = $state(true);
@@ -123,6 +123,28 @@
     let maxDailySales = $derived(
         Math.max(1, ...(dashboard?.sales_series ?? []).map((point: any) => point.total))
     );
+    let seriesAverage = $derived.by(() => {
+        const series = dashboard?.sales_series ?? [];
+        return series.length ? series.reduce((sum: number, point: any) => sum + point.total, 0) / series.length : 0;
+    });
+    // The bar whose details show under the chart: the latest one until another is picked.
+    let pickedBar = $state<number | null>(null);
+    let shownBar = $derived(
+        dashboard?.sales_series?.[pickedBar ?? (dashboard?.sales_series?.length ?? 1) - 1] ?? null
+    );
+    const RANGE_UNIT = { hours: "hourly", days: "daily", months: "monthly" } as const;
+
+    let salesChange = $derived.by(() => {
+        const yesterday = dashboard?.yesterday_sales ?? 0;
+        if (!yesterday) return null;
+        return Math.round(((dashboard.today_sales - yesterday) / yesterday) * 100);
+    });
+    let voids = $derived(dashboard?.voids_today ?? { count: 0, amount: 0 });
+    let refunds = $derived(dashboard?.refunds_today ?? { count: 0, amount: 0 });
+    let discounts = $derived(dashboard?.discounts_today ?? { count: 0, amount: 0, by_type: [] });
+    let averageSale = $derived(
+        dashboard?.transaction_count ? dashboard.today_sales / dashboard.transaction_count : 0
+    );
     const tutorialSteps = [
         {
             title: "Start from the dashboard",
@@ -207,6 +229,7 @@
     async function changeChartRange(range: typeof chartRange) {
         if (range === chartRange || chartLoading) return;
         chartRange = range;
+        pickedBar = null;
         chartLoading = true;
         try {
             const result = await apiJson<any>(`/dashboard/?range=${chartRange}`);
@@ -297,15 +320,73 @@
         {:else if dashboard}
             {#if can(user, "compliance", "reports")}<IntegrityStatus />{/if}
 
-            <section data-tour="dashboard-summary" class="grid grid-cols-2 gap-3" aria-label="Today's summary">
+            <section data-tour="dashboard-summary" class="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Today's summary">
                 <div class="rounded-xl border bg-background px-4 py-3">
-                    <p class="text-xs text-muted-foreground">Today's sales</p>
+                    <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><ShoppingBag class="size-3.5" /> Sales today</p>
                     <p class="mt-0.5 text-xl font-semibold tabular-nums">{formatCurrency(dashboard.today_sales)}</p>
+                    <p class="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+                        <span>{plural(dashboard.transaction_count, "sale", "sales")}</span>
+                        {#if salesChange !== null}
+                            <span class="inline-flex items-center gap-0.5 font-medium {salesChange >= 0 ? 'text-green-700' : 'text-destructive'}">
+                                {#if salesChange >= 0}<TrendingUp class="size-3" />{:else}<TrendingDown class="size-3" />{/if}
+                                {Math.abs(salesChange)}% vs yesterday
+                            </span>
+                        {/if}
+                    </p>
                 </div>
-                <div class="rounded-xl border bg-background px-4 py-3">
-                    <p class="text-xs text-muted-foreground">Transactions today</p>
-                    <p class="mt-0.5 text-xl font-semibold tabular-nums">{dashboard.transaction_count}</p>
-                </div>
+
+                {#if dashboard.drawer_cash}
+                    {@const drawers = dashboard.drawer_cash.open_shifts}
+                    <a href="/shifts" class="rounded-xl border bg-background px-4 py-3 transition-colors hover:bg-muted/40">
+                        <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><Banknote class="size-3.5" /> Cash in drawers</p>
+                        <p class="mt-0.5 text-xl font-semibold tabular-nums">{formatCurrency(dashboard.drawer_cash.total)}</p>
+                        {#if drawers.length === 0}
+                            <p class="mt-0.5 text-xs text-muted-foreground">No drawers open</p>
+                        {:else if drawers.length === 1}
+                            <p class="mt-0.5 truncate text-xs text-muted-foreground">
+                                {[drawers[0].cashier_name, drawers[0].terminal_code].filter(Boolean).join(" · ")}
+                            </p>
+                        {:else}
+                            <ul class="mt-0.5 space-y-0.5 text-xs text-muted-foreground">
+                                {#each drawers.slice(0, 3) as drawer (drawer.shift_id)}
+                                    <li class="flex justify-between gap-2"><span class="truncate">{drawer.terminal_code}</span><span class="tabular-nums">{formatCurrency(drawer.expected_cash)}</span></li>
+                                {/each}
+                                {#if drawers.length > 3}<li>and {drawers.length - 3} more</li>{/if}
+                            </ul>
+                        {/if}
+                    </a>
+                {:else}
+                    <div class="rounded-xl border bg-background px-4 py-3">
+                        <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><ReceiptText class="size-3.5" /> Transactions today</p>
+                        <p class="mt-0.5 text-xl font-semibold tabular-nums">{dashboard.transaction_count}</p>
+                        <p class="mt-0.5 text-xs text-muted-foreground">
+                            {dashboard.transaction_count ? `${formatCurrency(averageSale)} average sale` : "No sales yet"}
+                        </p>
+                    </div>
+                {/if}
+
+                <a href={can(user, "invoices") ? "/invoices?status=voided" : undefined} class="rounded-xl border bg-background px-4 py-3 {can(user, 'invoices') ? 'transition-colors hover:bg-muted/40' : ''}">
+                    <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><Undo2 class="size-3.5" /> Voids & refunds</p>
+                    <p class="mt-0.5 text-xl font-semibold tabular-nums">{formatCurrency(voids.amount + refunds.amount)}</p>
+                    <p class="mt-0.5 text-xs text-muted-foreground">
+                        {#if voids.count + refunds.count === 0}
+                            None today
+                        {:else}
+                            {#if voids.count}<span class="block">{plural(voids.count, "void", "voids")} · {formatCurrency(voids.amount)}</span>{/if}
+                            {#if refunds.count}<span class="block">{plural(refunds.count, "refund", "refunds")} · {formatCurrency(refunds.amount)}</span>{/if}
+                        {/if}
+                    </p>
+                </a>
+
+                <a href={can(user, "reports") ? "/reports?tab=discounts" : undefined} class="rounded-xl border bg-background px-4 py-3 {can(user, 'reports') ? 'transition-colors hover:bg-muted/40' : ''}">
+                    <p class="flex items-center gap-1.5 text-xs text-muted-foreground"><BadgePercent class="size-3.5" /> Discounts given</p>
+                    <p class="mt-0.5 text-xl font-semibold tabular-nums">{formatCurrency(discounts.amount)}</p>
+                    <p class="mt-0.5 truncate text-xs text-muted-foreground">
+                        {discounts.count === 0
+                            ? "None today"
+                            : discounts.by_type.map((entry: any) => `${entry.label} × ${entry.count}`).join(" · ")}
+                    </p>
+                </a>
             </section>
 
             <section class="overflow-hidden rounded-xl border bg-background" aria-labelledby="attention-heading">
@@ -349,34 +430,73 @@
 
             <div class="grid gap-4 lg:grid-cols-2">
                 <section class="rounded-xl border bg-background p-4">
-                    <div class="mb-4 flex items-center justify-between gap-2">
+                    <div class="mb-3 flex items-center justify-between gap-2">
                         <h2 class="text-sm font-semibold">Sales</h2>
-                        <div class="flex gap-1">
-                            <Button variant={chartRange === "hours" ? "default" : "outline"} size="sm" onclick={() => changeChartRange("hours")}>Hours</Button>
-                            <Button variant={chartRange === "days" ? "default" : "outline"} size="sm" onclick={() => changeChartRange("days")}>Days</Button>
-                            <Button variant={chartRange === "months" ? "default" : "outline"} size="sm" onclick={() => changeChartRange("months")}>Months</Button>
+                        <div class="inline-flex rounded-lg border bg-background p-0.5" role="tablist" aria-label="Chart range">
+                            {#each [["hours", "Hours"], ["days", "Days"], ["months", "Months"]] as [value, label] (value)}
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={chartRange === value}
+                                    class="h-7 rounded-md px-2.5 text-xs transition-colors {chartRange === value ? 'bg-primary font-semibold text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}"
+                                    onclick={() => changeChartRange(value as typeof chartRange)}
+                                >{label}</button>
+                            {/each}
                         </div>
                     </div>
-                    <div class="relative h-44" aria-label="Sales chart" aria-busy={chartLoading}>
+                    <div class="relative" aria-busy={chartLoading}>
                         {#if chartLoading}
                             <div class="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-background/70">
                                 <Loader2 class="size-5 animate-spin text-primary" />
                             </div>
                         {/if}
-                        <div class="flex h-full items-end gap-2 transition-opacity {chartLoading ? 'opacity-40' : 'opacity-100'}">
-                            {#each dashboard.sales_series as point}
-                                <div class="flex h-full flex-1 flex-col items-center justify-end gap-1">
-                                    <span class="text-[10px] text-muted-foreground {point.total > 0 ? '' : 'invisible'}">{formatCurrency(point.total)}</span>
+                        <div class="transition-opacity {chartLoading ? 'opacity-40' : 'opacity-100'}">
+                            <div class="relative h-36">
+                                {#if seriesAverage > 0}
                                     <div
-                                        class="min-h-1 w-full rounded-t-lg bg-primary"
-                                        style="height: {Math.max(3, (point.total / maxDailySales) * 85)}%"
-                                        title="{point.label}: {formatCurrency(point.total)}"
-                                    ></div>
-                                    <span class="text-center text-[10px] text-muted-foreground">{point.label}</span>
+                                        class="pointer-events-none absolute inset-x-0 border-t border-dashed border-muted-foreground/50"
+                                        style="bottom: {(seriesAverage / maxDailySales) * 90}%"
+                                        aria-hidden="true"
+                                    >
+                                        <span class="absolute -top-4 left-0 bg-background px-1 text-[10px] text-muted-foreground">avg {formatCurrency(seriesAverage)}</span>
+                                    </div>
+                                {/if}
+                                <div class="flex h-full items-end gap-1.5">
+                                    {#each dashboard.sales_series as point, index}
+                                        {@const latest = index === dashboard.sales_series.length - 1}
+                                        {@const picked = shownBar === point}
+                                        <button
+                                            type="button"
+                                            class="group flex h-full flex-1 items-end rounded-t-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                            aria-label="{point.label}: {formatCurrency(point.total)}, {plural(point.count ?? 0, 'sale', 'sales')}"
+                                            aria-pressed={picked}
+                                            onclick={() => pickedBar = index}
+                                        >
+                                            <span
+                                                class="block w-full rounded-t-md transition-colors {latest ? 'bg-primary' : picked ? 'bg-primary/70' : 'bg-primary/35 group-hover:bg-primary/55'}"
+                                                style="height: {Math.max(2, (point.total / maxDailySales) * 90)}%"
+                                            ></span>
+                                        </button>
+                                    {/each}
                                 </div>
-                            {/each}
+                            </div>
+                            <div class="mt-1 flex gap-1.5 border-t pt-1">
+                                {#each dashboard.sales_series as point, index}
+                                    <span class="flex-1 truncate text-center text-[10px] {index === dashboard.sales_series.length - 1 ? 'font-semibold text-foreground' : 'text-muted-foreground'}">{point.label}</span>
+                                {/each}
+                            </div>
                         </div>
                     </div>
+                    {#if shownBar}
+                        <p class="mt-3 flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
+                            <span>
+                                <span class="font-medium">{shownBar === dashboard.sales_series[dashboard.sales_series.length - 1] ? `${shownBar.label} (now)` : shownBar.label}</span>
+                                <span class="text-muted-foreground">· {plural(shownBar.count ?? 0, "sale", "sales")}</span>
+                            </span>
+                            <span class="font-semibold tabular-nums">{formatCurrency(shownBar.total)}</span>
+                        </p>
+                        <p class="text-xs text-muted-foreground">{RANGE_UNIT[chartRange]} average {formatCurrency(seriesAverage)} · tap a bar to see it</p>
+                    {/if}
                 </section>
 
                 <section class="rounded-xl border bg-background p-4">

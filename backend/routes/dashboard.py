@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
+from sqlalchemy import func, or_
 
 from models.db import db
 from models.invoice import Invoice
@@ -61,13 +62,19 @@ def get_dashboard():
             Product.organization_id == membership.organization_id,
             BranchProduct.is_archived.is_(False),
             BranchProduct.is_active.is_(True),
-            BranchProduct.low_stock_threshold > 0,
-            BranchProduct.stock_quantity <= BranchProduct.low_stock_threshold,
+            # Same rule as the Inventory page: out of stock, or at or under its low alert.
+            or_(
+                BranchProduct.stock_quantity <= 0,
+                (BranchProduct.low_stock_threshold > 0)
+                & (BranchProduct.stock_quantity <= BranchProduct.low_stock_threshold),
+            ),
         )
     )
     if branch_id is not None:
         low_stock_query = low_stock_query.filter(BranchProduct.branch_id == branch_id)
     low_stock_products = low_stock_query.order_by(BranchProduct.stock_quantity.asc()).limit(10).all()
+    out_of_stock_count = low_stock_query.filter(BranchProduct.stock_quantity <= 0).with_entities(func.count()).scalar()
+    low_stock_count = low_stock_query.filter(BranchProduct.stock_quantity > 0).with_entities(func.count()).scalar()
 
     recent_query = Invoice.query.filter_by(organization_id=membership.organization_id)
     if branch_id is not None:
@@ -127,7 +134,9 @@ def get_dashboard():
     return jsonify({
         "today_sales": float(today_sales),
         "transaction_count": len(today_invoices),
-        "low_stock_count": len(low_stock_products),
+        "business_date": today.isoformat(),
+        "low_stock_count": low_stock_count,
+        "out_of_stock_count": out_of_stock_count,
         "sync_status": "not_configured",
         "recent_transactions": [
             {
@@ -146,6 +155,7 @@ def get_dashboard():
                 "name": product.name,
                 "stock_quantity": float(branch_product.stock_quantity),
                 "low_stock_threshold": float(branch_product.low_stock_threshold),
+                "status": "out" if branch_product.stock_quantity <= 0 else "low",
                 "unit": product.unit,
             }
             for product, branch_product in low_stock_products

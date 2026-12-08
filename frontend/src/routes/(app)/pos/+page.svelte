@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { invoiceNumber, peso } from "$lib/format";
     import { onMount } from "svelte";
     import { tick } from "svelte";
     import { auth } from "$lib/stores/auth";
@@ -604,7 +605,7 @@
                 recoveryMessage = `Previously confirmed sale recovered as invoice ${invoice.display_invoice_number ?? invoice.invoice_number}; no duplicate was created.`;
                 setTimeout(() => recoveryMessage = "", 8000);
             } else {
-                successMessage = `Invoice #${invoice.invoice_number} — ₱${Number(invoice.total_amount).toFixed(2)}`;
+                successMessage = `Invoice ${invoiceNumber(invoice)} — ${peso(Number(invoice.total_amount))}`;
                 setTimeout(() => successMessage = "", 5000);
             }
         } catch (e: any) {
@@ -746,6 +747,8 @@
     }
 </script>
 
+<svelte:head><title>POS · UpScale POS</title></svelte:head>
+
 <div class="flex flex-col h-screen bg-[hsl(var(--background))]">
 
     <!-- Header -->
@@ -856,7 +859,7 @@
     {#if pendingSaleNotice && pendingNoticeRequest?.status === "pending_sync"}
         <div class="bg-amber-500/10 text-amber-800 text-xs px-4 py-2 text-center shrink-0" role="status">
             <span class="font-semibold">Sale pending sync.</span>
-            ₱{pendingSaleNotice.total.toFixed(2)} across {pendingSaleNotice.lineCount}
+            {peso(pendingSaleNotice.total)} across {pendingSaleNotice.lineCount}
             item line{pendingSaleNotice.lineCount === 1 ? "" : "s"} was saved locally at
             {new Date(pendingSaleNotice.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.
             No invoice number or receipt exists until the server confirms it.
@@ -996,7 +999,7 @@
                                                 <p class="text-muted-foreground text-[10px] leading-tight">{product.cut_type}</p>
                                             {/if}
                                             <p class="text-primary font-bold text-sm mt-0.5">
-                                                ₱{Number(product.price).toFixed(2)}
+                                                {peso(Number(product.price))}
                                                 <span class="text-muted-foreground font-normal text-[10px]">/{product.unit}</span>
                                             </p>
                                             <p class="text-muted-foreground text-[10px] mt-0.5">
@@ -1058,7 +1061,7 @@
 				<p class="w-full truncate text-sm leading-tight font-semibold">
 					{selectedProduct.name}
 				</p>
-				<p class="text-muted-foreground text-xs">₱{selectedProduct.price}/kg</p>
+				<p class="text-muted-foreground text-xs">{peso(selectedProduct.price)}/kg</p>
 			</div>
 
 			<!-- Weight input -->
@@ -1129,7 +1132,7 @@
                             <div class="min-w-20 shrink-0 text-right">
                                 <p class="text-xs text-muted-foreground">Total</p>
                                 <p class="text-base font-bold text-primary">
-                                    ₱{computedPrice().toFixed(2)}
+                                    {peso(computedPrice())}
                                 </p>
                             </div>
 
@@ -1212,7 +1215,7 @@
                                 <div class="flex-1 min-w-0">
                                     <p class="font-medium text-xs leading-tight truncate">{item.name}</p>
                                     <p class="text-muted-foreground text-[11px] mt-0.5">
-                                        {item.quantity}{item.unit} × ₱{item.unit_cost.toFixed(2)}
+                                        {item.quantity}{item.unit} × {peso(item.unit_cost)}
                                     </p>
                                     {#if discountType && !isDiscountEligible(item.product_id)}
                                         <p class="text-[11px] text-amber-700 mt-0.5">No statutory discount</p>
@@ -1254,7 +1257,7 @@
                                         ><Plus class="size-3" /></Button>
                                     {/if}
                                     <span class="font-semibold text-xs text-primary">
-                                        ₱{item.line_total.toFixed(2)}
+                                        {peso(item.line_total)}
                                     </span>
                                     <button
                                         onclick={() => cart.removeItem(item.product_id)}
@@ -1274,7 +1277,7 @@
             <div class="p-4 border-t border-border space-y-3">
                 <div class="flex justify-between items-center">
                     <span class="text-sm text-muted-foreground">Subtotal</span>
-                    <span class="font-bold text-lg text-primary">₱{total.toFixed(2)}</span>
+                    <span class="font-bold text-lg text-primary">{peso(total)}</span>
                 </div>
                 {#if discountType}
                     <div class="rounded-lg border border-primary/20 bg-primary/5 p-2.5 text-xs">
@@ -1294,7 +1297,7 @@
                         </div>
                         <div class="mt-2 flex justify-between font-medium">
                             <span>Estimated deduction</span>
-                            <span>-₱{estimatedTotalDeduction.toFixed(2)}</span>
+                            <span>-{peso(estimatedTotalDeduction)}</span>
                         </div>
                     </div>
                 {:else}
@@ -1311,7 +1314,7 @@
                 {#if discountType}
                     <div class="flex justify-between text-sm font-semibold">
                         <span>Amount due</span>
-                        <span class="text-primary">₱{payableTotal.toFixed(2)}</span>
+                        <span class="text-primary">{peso(payableTotal)}</span>
                     </div>
                 {/if}
                 <Button
@@ -1324,7 +1327,7 @@
                         <Loader2 class="size-4 animate-spin mr-2" />
                         Processing...
                     {:else}
-                        Charge ₱{payableTotal.toFixed(2)}
+                        Charge {peso(payableTotal)}
                     {/if}
                 </Button>
             </div>
@@ -1336,7 +1339,7 @@
         <Sheet.Root bind:open={cartOpen}>
             <div class="grid grid-cols-[1fr_auto_auto] items-center gap-2">
                 <Sheet.Trigger>
-                    <Button variant="outline" class="h-14 w-full justify-start gap-3 px-3" aria-label="Open cart, {itemCount} items, total ₱{payableTotal.toFixed(2)}">
+                    <Button variant="outline" class="h-14 w-full justify-start gap-3 px-3" aria-label="Open cart, {itemCount} items, total {peso(payableTotal)}">
                         <span class="relative">
                             <ShoppingCart class="size-5" />
                             {#if itemCount > 0}
@@ -1347,7 +1350,7 @@
                         </span>
                         <span class="min-w-0 text-left">
                             <span class="block text-[10px] text-muted-foreground">View cart</span>
-                            <span class="block truncate text-base font-bold text-primary">₱{payableTotal.toFixed(2)}</span>
+                            <span class="block truncate text-base font-bold text-primary">{peso(payableTotal)}</span>
                         </span>
                     </Button>
                 </Sheet.Trigger>
@@ -1400,7 +1403,7 @@
                                     <div class="flex-1 min-w-0">
                                         <p class="font-medium text-sm">{item.name}</p>
                                         <p class="text-muted-foreground text-xs mt-0.5">
-                                            {item.quantity}{item.unit} × ₱{item.unit_cost.toFixed(2)}
+                                            {item.quantity}{item.unit} × {peso(item.unit_cost)}
                                         </p>
                                         {#if discountType && !isDiscountEligible(item.product_id)}
                                             <p class="text-xs text-amber-700 mt-0.5">No statutory discount</p>
@@ -1433,7 +1436,7 @@
                                             </Button>
                                         {/if}
                                         <span class="font-semibold text-sm text-primary">
-                                            ₱{item.line_total.toFixed(2)}
+                                            {peso(item.line_total)}
                                         </span>
                                         <button
                                             onclick={() => cart.removeItem(item.product_id)}
@@ -1451,7 +1454,7 @@
                 <div class="pt-3 border-t space-y-3">
                     <div class="flex justify-between font-bold">
                         <span>Subtotal</span>
-                        <span class="text-primary">₱{total.toFixed(2)}</span>
+                        <span class="text-primary">{peso(total)}</span>
                     </div>
                     {#if discountType}
                         <div class="rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs">
@@ -1471,12 +1474,12 @@
                             </div>
                             <div class="mt-2 flex justify-between font-medium">
                                 <span>Estimated deduction</span>
-                                <span>-₱{estimatedTotalDeduction.toFixed(2)}</span>
+                                <span>-{peso(estimatedTotalDeduction)}</span>
                             </div>
                         </div>
                         <div class="flex justify-between font-bold">
                             <span>Amount due</span>
-                            <span class="text-primary">₱{payableTotal.toFixed(2)}</span>
+                            <span class="text-primary">{peso(payableTotal)}</span>
                         </div>
                     {:else}
                         <Button
@@ -1494,7 +1497,7 @@
                         {#if checkoutLoading}
                             <Loader2 class="size-4 animate-spin mr-2" />
                         {/if}
-                        Charge ₱{payableTotal.toFixed(2)}
+                        Charge {peso(payableTotal)}
                     </Button>
                 </div>
             </Sheet.Content>
@@ -1559,12 +1562,12 @@
 
             {#if discountDraftType}
                 <div class="rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-                    Estimated deduction: <span class="font-semibold text-foreground">₱{estimateDeduction(discountDraftType).toFixed(2)}</span>
+                    Estimated deduction: <span class="font-semibold text-foreground">{peso(estimateDeduction(discountDraftType))}</span>
                     {#if ineligibleCount > 0}
                         <span class="mt-1 block">
                             {eligibleItems.length === 0
                                 ? "None of the items in this cart qualify for the discount."
-                                : `Applies to ₱${eligibleTotal.toFixed(2)} of the cart; ${ineligibleCount} ${ineligibleCount === 1 ? "item doesn't" : "items don't"} qualify.`}
+                                : `Applies to ${peso(eligibleTotal)} of the cart; ${ineligibleCount} ${ineligibleCount === 1 ? "item doesn't" : "items don't"} qualify.`}
                         </span>
                     {/if}
                     <span class="mt-1 block">The server verifies the final amount when the sale is completed.</span>
@@ -1612,11 +1615,11 @@
             <div class="grid grid-cols-2 gap-3">
                 <div class="rounded-xl bg-muted/50 border p-4">
                     <p class="text-xs text-muted-foreground">Amount due</p>
-                    <p class="text-2xl font-bold text-primary">PHP {payableTotal.toFixed(2)}</p>
+                    <p class="text-2xl font-bold text-primary">{peso(payableTotal)}</p>
                 </div>
                 <div class="rounded-xl bg-muted/50 border p-4">
                     <p class="text-xs text-muted-foreground">Change</p>
-                    <p class="text-2xl font-bold">PHP {changeAmount.toFixed(2)}</p>
+                    <p class="text-2xl font-bold">{peso(changeAmount)}</p>
                 </div>
             </div>
 
@@ -1702,7 +1705,7 @@
                     </Badge>
                 </div>
                 <p class="text-xs text-muted-foreground mt-1">
-                    Total: ₱{Number(lastCompletedInvoice.total_amount).toFixed(2)}
+                    Total: {peso(Number(lastCompletedInvoice.total_amount))}
                 </p>
             </div>
         {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { peso } from "$lib/format";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { auth } from "$lib/stores/auth";
@@ -29,6 +30,10 @@
         cashier_membership_id: number;
         opened_by_membership_id: number;
         closed_by_membership_id: number | null;
+        branch_name?: string | null;
+        cashier_name?: string | null;
+        opened_by_name?: string | null;
+        closed_by_name?: string | null;
         business_date: string;
         status: "open" | "closed";
         opened_at: string | null;
@@ -90,7 +95,7 @@
     }
 
     function money(value: number | null) {
-        return value === null ? "—" : `₱${Number(value).toFixed(2)}`;
+        return value === null ? "—" : peso(value);
     }
 
     function flash(message: string, isError = false) {
@@ -193,12 +198,12 @@
     }
 </script>
 
-<svelte:head><title>Cashier Shifts — UpScale POS</title></svelte:head>
+<svelte:head><title>Cashier shifts · UpScale POS</title></svelte:head>
 
 <div class="min-h-screen bg-muted/30">
     <header class="sticky top-0 z-10 flex items-center gap-3 border-b bg-background px-4 py-3">
         <Clock3 class="size-5 text-primary" />
-        <h1 class="flex-1 text-sm font-semibold">Cashier Shifts</h1>
+        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Cashier Shifts</h1>
         <AppQuickNav current="/shifts" />
     </header>
 
@@ -246,7 +251,7 @@
                             </Select.Trigger>
                             <Select.Content>
                                 {#each availableTerminals as terminal}
-                                    <Select.Item value={String(terminal.id)}>{terminal.name} ({terminal.code}) · Branch {terminal.branch_id}</Select.Item>
+                                    <Select.Item value={String(terminal.id)}>{terminal.name} ({terminal.code})</Select.Item>
                                 {/each}
                             </Select.Content>
                         </Select.Root>
@@ -271,7 +276,7 @@
             <div class="flex items-center justify-between">
                 <div>
                     <h2 id="open-shifts-heading" class="font-semibold">Open shifts</h2>
-                    <p class="text-sm text-muted-foreground">Only sales made by the assigned membership are linked to its drawer.</p>
+                    <p class="text-sm text-muted-foreground">Each drawer counts only the sales its own cashier rings up.</p>
                 </div>
                 <Badge variant="outline">{openShifts.length} open</Badge>
             </div>
@@ -294,16 +299,16 @@
                                         <h3 class="font-semibold">{terminal?.name ?? `Terminal ${shift.terminal_id}`}</h3>
                                         <Badge class="bg-green-600 text-white">Open</Badge>
                                     </div>
-                                    <p class="text-xs text-muted-foreground">{terminal?.code} · Branch {shift.branch_id} · Business date {shift.business_date}</p>
+                                    <p class="text-xs text-muted-foreground">{terminal?.code}{shift.branch_name ? ` · ${shift.branch_name}` : ""} · Business date {shift.business_date}</p>
                                 </div>
                             </div>
                             <dl class="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-muted/40 p-3 text-sm">
                                 <div><dt class="text-xs text-muted-foreground">Opened</dt><dd class="font-medium">{formatDateTime(shift.opened_at)}</dd></div>
                                 <div><dt class="text-xs text-muted-foreground">Opening cash</dt><dd class="font-medium">{money(shift.opening_cash)}</dd></div>
-                                <div><dt class="text-xs text-muted-foreground">Cashier membership</dt><dd class="font-medium">#{shift.cashier_membership_id}</dd></div>
-                                <div><dt class="text-xs text-muted-foreground">Opened by</dt><dd class="font-medium">#{shift.opened_by_membership_id}</dd></div>
+                                <div><dt class="text-xs text-muted-foreground">Cashier</dt><dd class="font-medium break-words">{shift.cashier_name ?? `#${shift.cashier_membership_id}`}</dd></div>
+                                <div><dt class="text-xs text-muted-foreground">Opened by</dt><dd class="font-medium break-words">{shift.opened_by_name ?? `#${shift.opened_by_membership_id}`}</dd></div>
                                 {#if shift.drawer_payouts > 0}
-                                    <div class="col-span-2"><dt class="text-xs text-muted-foreground">Paid out of this drawer (expenses)</dt><dd class="font-medium">−{money(shift.drawer_payouts)} <span class="text-xs font-normal text-muted-foreground">· taken off expected cash at close</span></dd></div>
+                                    <div class="col-span-2"><dt class="text-xs text-muted-foreground">Paid out of this drawer</dt><dd class="font-medium">−{money(shift.drawer_payouts)} <span class="text-xs font-normal text-muted-foreground">· expenses, refunds and pay, taken off expected cash at close</span></dd></div>
                                 {/if}
                             </dl>
                             {#if shift.notes}<p class="mt-3 text-sm text-muted-foreground">{shift.notes}</p>{/if}
@@ -335,7 +340,7 @@
         <section class="rounded-2xl border bg-background shadow-sm" aria-labelledby="recent-shifts-heading">
             <div class="flex items-center gap-3 border-b px-5 py-4">
                 <Store class="size-4 text-primary" />
-                <div class="flex-1"><h2 id="recent-shifts-heading" class="font-semibold">Recent closed shifts</h2><p class="text-xs text-muted-foreground">Latest 20 shifts visible to your membership.</p></div>
+                <div class="flex-1"><h2 id="recent-shifts-heading" class="font-semibold">Recent closed shifts</h2><p class="text-xs text-muted-foreground">The latest 20 closed shifts you can see.</p></div>
             </div>
             {#if closedShifts.length === 0}
                 <p class="p-6 text-center text-sm text-muted-foreground">No closed shifts yet.</p>
@@ -348,7 +353,7 @@
                             <div><p class="text-xs text-muted-foreground">Expected</p><p class="font-medium">{money(shift.expected_cash)}</p>{#if shift.drawer_payouts > 0}<p class="text-xs text-muted-foreground">after {money(shift.drawer_payouts)} payouts</p>{/if}</div>
                             <div><p class="text-xs text-muted-foreground">Counted</p><p class="font-medium">{money(shift.counted_cash)}</p></div>
                             <div><p class="text-xs text-muted-foreground">Variance</p><p class="font-medium {Number(shift.cash_variance) < 0 ? 'text-destructive' : ''}">{money(shift.cash_variance)}</p>{#if shift.reconciliation?.adjustment_count}<p class="text-xs text-muted-foreground">{money(shift.reconciliation.reconciled_cash_variance)} after {shift.reconciliation.adjustment_count} later {shift.reconciliation.adjustment_count === 1 ? "change" : "changes"}</p>{/if}</div>
-                            <div><p class="text-xs text-muted-foreground">Approved by</p><p class="font-medium">#{shift.closed_by_membership_id}</p></div>
+                            <div><p class="text-xs text-muted-foreground">Approved by</p><p class="font-medium break-words">{shift.closed_by_name ?? (shift.closed_by_membership_id ? `#${shift.closed_by_membership_id}` : "—")}</p></div>
                         </article>
                     {/each}
                 </div>

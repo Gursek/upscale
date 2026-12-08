@@ -1,12 +1,13 @@
 <script lang="ts">
     import { goto } from "$app/navigation";
+    import { Popover } from "bits-ui";
     import { Button } from "$lib/components/ui/button";
     import { auth } from "$lib/stores/auth";
     import { canOpen } from "$lib/permissions";
     import NotificationBell from "$lib/components/NotificationBell.svelte";
     import {
         Clock3, FileBarChart, HandCoins, LayoutDashboard, Package, ReceiptText, Settings,
-        ShoppingCart, Truck, UserCog, UserRound, Wallet,
+        Menu, ShoppingCart, Truck, UserCog, UserRound, Wallet,
     } from "lucide-svelte";
 
     let { current = "" }: { current?: string } = $props();
@@ -27,9 +28,49 @@
     ];
 
     let links = $derived(allLinks.filter((link) => canOpen($auth, link.path)));
+    let menuOpen = $state(false);
+
+    function open(path: string) {
+        menuOpen = false;
+        void goto(path);
+    }
 </script>
 
-<nav class="flex max-w-[68vw] items-center gap-1 overflow-x-auto py-1" aria-label="Quick access">
+<!-- Phones: the bell and one menu, so page titles keep their room. -->
+<nav class="flex shrink-0 items-center gap-1 md:hidden" aria-label="Quick access">
+    <NotificationBell />
+    <Popover.Root bind:open={menuOpen}>
+        <Popover.Trigger
+            class="inline-flex size-10 items-center justify-center rounded-md hover:bg-primary hover:text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            aria-label="Open menu"
+            title="Menu"
+        >
+            <Menu class="size-5" />
+        </Popover.Trigger>
+        <Popover.Portal>
+            <Popover.Content
+                align="end"
+                sideOffset={6}
+                class="z-50 w-64 max-h-[75vh] overflow-y-auto rounded-xl border bg-background p-1 shadow-lg outline-none"
+            >
+                {#each links as link}
+                    {@const Icon = link.icon}
+                    <button
+                        class="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm
+                            {current === link.path ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}"
+                        aria-current={current === link.path ? "page" : undefined}
+                        onclick={() => open(link.path)}
+                    >
+                        <Icon class="size-4 shrink-0" />
+                        {link.label}
+                    </button>
+                {/each}
+            </Popover.Content>
+        </Popover.Portal>
+    </Popover.Root>
+</nav>
+
+<nav class="hidden max-w-[68vw] items-center gap-1 overflow-x-auto py-1 md:flex" aria-label="Quick access">
     {#each links as link}
         {@const Icon = link.icon}
         <Button

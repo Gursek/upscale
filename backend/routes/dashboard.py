@@ -133,6 +133,7 @@ def get_dashboard():
             {
                 "id": invoice.id,
                 "invoice_number": invoice.invoice_number,
+                "display_invoice_number": invoice.display_number,
                 "date_time": to_business_iso(invoice.date_time),
                 "total_amount": float(invoice.total_amount),
                 "status": invoice.status,

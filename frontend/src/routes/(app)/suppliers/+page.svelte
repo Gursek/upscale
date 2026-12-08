@@ -193,11 +193,13 @@
 
 </script>
 
+<svelte:head><title>Suppliers · UpScale POS</title></svelte:head>
+
 <div class="min-h-screen bg-muted/30">
 
     <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
         <Users class="size-5 text-primary" />
-        <h1 class="font-semibold text-sm flex-1">Suppliers</h1>
+        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Suppliers</h1>
         <Button size="sm" onclick={openCreateDialog} aria-label="Add new supplier">
             <Plus class="size-4 mr-1" /> Add Supplier
         </Button>

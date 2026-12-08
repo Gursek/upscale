@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { dateTime, invoiceNumber, peso } from "$lib/format";
     import { onMount } from "svelte";
     import { apiFetch, apiJson } from "$lib/api";
     import { goto } from "$app/navigation";
@@ -165,7 +166,7 @@
     }
 
     async function onReturned(returned: any) {
-        flash(`Return slip ${returned.display_return_number} recorded — refund ₱${Number(returned.refund_amount).toFixed(2)}`);
+        flash(`Return slip ${returned.display_return_number} recorded — refund ${peso(Number(returned.refund_amount))}`);
         await loadInvoices();
         await openViewDialog(selectedInvoice);
     }
@@ -185,8 +186,8 @@
             });
             const slip = result.void_document;
             flash(slip
-                ? `Invoice #${selectedInvoice.invoice_number} voided — void slip ${slip.display_void_number}`
-                : `Invoice #${selectedInvoice.invoice_number} voided`);
+                ? `Invoice ${invoiceNumber(selectedInvoice)} voided — void slip ${slip.display_void_number}`
+                : `Invoice ${invoiceNumber(selectedInvoice)} voided`);
 
             voidDialogOpen = false;
             await loadInvoices();
@@ -266,7 +267,7 @@
             popup.document.write(html);
             popup.document.close();
             if (reprint) {
-                flash(`Invoice #${invoice.invoice_number} reprint recorded`);
+                flash(`Invoice ${invoiceNumber(invoice)} reprint recorded`);
                 await loadInvoices();
             }
         } catch (e: any) {
@@ -276,20 +277,18 @@
     }
 
     function formatDate(iso: string) {
-        return new Date(iso).toLocaleString("en-PH", {
-            timeZone: "Asia/Manila",
-            year: "numeric", month: "short", day: "numeric",
-            hour: "2-digit", minute: "2-digit",
-        });
+        return dateTime(iso);
     }
 </script>
+
+<svelte:head><title>Sales history · UpScale POS</title></svelte:head>
 
 <div class="min-h-screen bg-muted/30">
 
     <!-- Header -->
     <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
         <ReceiptText class="size-5 text-primary" />
-        <h1 class="font-semibold text-sm flex-1">Sales History</h1>
+        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Sales History</h1>
         <AppQuickNav current="/invoices" />
     </header>
 
@@ -307,7 +306,7 @@
         <div class="grid grid-cols-3 gap-3">
             <div class="bg-background rounded-xl border p-4">
                 <p class="text-xs text-muted-foreground">Total Sales</p>
-                <p class="text-2xl font-semibold mt-1">₱{totalSales.toFixed(2)}</p>
+                <p class="text-2xl font-semibold mt-1">{peso(totalSales)}</p>
             </div>
             <div class="bg-background rounded-xl border p-4">
                 <p class="text-xs text-muted-foreground">Transactions</p>
@@ -396,7 +395,7 @@
                             {invoice.status === 'voided' ? 'opacity-60' : ''}">
                         <div class="flex-1 min-w-0">
                             <div class="flex items-center gap-2 flex-wrap">
-                                <p class="font-mono font-semibold text-sm">#{invoice.invoice_number}</p>
+                                <p class="font-mono font-semibold text-sm">{invoiceNumber(invoice)}</p>
                                 <Badge
                                     variant={invoice.status === "active" ? "default" : "destructive"}
                                     class="text-xs capitalize">
@@ -417,16 +416,16 @@
                             {/if}
                         </div>
                         <div class="text-right shrink-0">
-                            <p class="font-semibold text-sm">₱{Number(invoice.total_amount).toFixed(2)}</p>
+                            <p class="font-semibold text-sm">{peso(Number(invoice.total_amount))}</p>
                             <div class="flex items-center gap-1 mt-1 justify-end">
                                 <Button variant="ghost" size="icon"
-                                    aria-label="View invoice #{invoice.invoice_number}"
+                                    aria-label="View invoice {invoiceNumber(invoice)}"
                                     onclick={() => openViewDialog(invoice)}>
                                     <Eye class="size-4" />
                                 </Button>
                                 {#if invoice.status === "active" && can($auth, "sales.void")}
                                     <Button variant="ghost" size="icon"
-                                        aria-label="Void invoice #{invoice.invoice_number}"
+                                        aria-label="Void invoice {invoiceNumber(invoice)}"
                                         onclick={() => openVoidDialog(invoice)}>
                                         <Ban class="size-4 text-destructive" />
                                     </Button>
@@ -460,7 +459,7 @@
                     try {
                         const r = await apiJson<any>("/readings/x", { method: "POST", body: JSON.stringify(terminalPayload(readingTerminal)) });
                         rememberTerminal(readingTerminal);
-                        flash(`X-Reading for ${terminalLabel(r)} — ₱${Number(r.total_sales).toFixed(2)} total sales, ${r.transaction_count} transactions`);
+                        flash(`X-Reading for ${terminalLabel(r)} — ${peso(Number(r.total_sales))} total sales, ${r.transaction_count} transactions`);
                     } catch (e: any) { flash(e.message, true); }
                 }}>
                     X-Reading (End of Shift)
@@ -492,7 +491,7 @@
                                     {#if multiTerminal}<span class="text-xs font-normal text-muted-foreground">· {terminalLabel(reading)}</span>{/if}
                                 </p>
                                 <p class="text-xs text-muted-foreground">
-                                    {reading.business_date} - PHP {Number(reading.total_sales).toFixed(2)}
+                                    {reading.business_date} - {peso(reading.total_sales)}
                                 </p>
                             </div>
                             <Button
@@ -517,7 +516,7 @@
     <Dialog.Content class="sm:max-w-md max-h-[90vh] overflow-y-auto">
         <Dialog.Header>
             <Dialog.Title class="flex items-center gap-2">
-                <span class="font-mono">Invoice #{selectedInvoice?.invoice_number}</span>
+                <span class="font-mono">Invoice {selectedInvoice ? invoiceNumber(selectedInvoice) : ""}</span>
                 {#if selectedInvoice}
                     <Badge
                         variant={selectedInvoice.status === "active" ? "default" : "destructive"}
@@ -542,13 +541,13 @@
                             <div>
                                 <p class="font-medium">{item.description}</p>
                                 <p class="text-xs text-muted-foreground">
-                                    {item.quantity} × ₱{Number(item.unit_cost).toFixed(2)}
+                                    {item.quantity} × {peso(Number(item.unit_cost))}
                                     <Badge variant="outline" class="text-xs ml-1 capitalize">
                                         {item.tax_line_classification.replace("_", " ")}
                                     </Badge>
                                 </p>
                             </div>
-                            <span class="font-medium shrink-0">₱{Number(item.line_total).toFixed(2)}</span>
+                            <span class="font-medium shrink-0">{peso(Number(item.line_total))}</span>
                         </div>
                         {#if Number(item.returned_quantity) > 0}
                             <p class="text-xs text-amber-700 -mt-1">{item.returned_quantity} returned</p>
@@ -567,40 +566,40 @@
                     {#if selectedInvoice.vat_exempt_sales > 0}
                         <div class="flex justify-between text-muted-foreground">
                             <span>VAT-Exempt Sales</span>
-                            <span>₱{Number(selectedInvoice.vat_exempt_sales).toFixed(2)}</span>
+                            <span>{peso(Number(selectedInvoice.vat_exempt_sales))}</span>
                         </div>
                     {/if}
                     {#if selectedInvoice.vatable_sales > 0}
                         <div class="flex justify-between text-muted-foreground">
                             <span>VATable Sales</span>
-                            <span>₱{Number(selectedInvoice.vatable_sales).toFixed(2)}</span>
+                            <span>{peso(Number(selectedInvoice.vatable_sales))}</span>
                         </div>
                         <div class="flex justify-between text-muted-foreground">
                             <span>VAT (12%)</span>
-                            <span>₱{Number(selectedInvoice.vat_amount).toFixed(2)}</span>
+                            <span>{peso(Number(selectedInvoice.vat_amount))}</span>
                         </div>
                     {/if}
                     {#if selectedInvoice.sspt_sales > 0}
                         <div class="flex justify-between text-muted-foreground">
                             <span>SSPT Sales (3%)</span>
-                            <span>₱{Number(selectedInvoice.sspt_sales).toFixed(2)}</span>
+                            <span>{peso(Number(selectedInvoice.sspt_sales))}</span>
                         </div>
                     {/if}
                     {#if selectedInvoice.discount_amount > 0}
                         {#if selectedInvoice.discount_base != null}
                             <div class="flex justify-between text-muted-foreground">
                                 <span>Discount-Eligible Sales</span>
-                                <span>₱{Number(selectedInvoice.discount_base).toFixed(2)}</span>
+                                <span>{peso(Number(selectedInvoice.discount_base))}</span>
                             </div>
                         {/if}
                         <div class="flex justify-between text-muted-foreground">
                             <span>Discount ({selectedInvoice.discount_label ?? selectedInvoice.discount_type?.toUpperCase()})</span>
-                            <span>-₱{Number(selectedInvoice.discount_amount).toFixed(2)}</span>
+                            <span>-{peso(Number(selectedInvoice.discount_amount))}</span>
                         </div>
                         {#if Number(selectedInvoice.vat_deduction) > 0}
                             <div class="flex justify-between text-muted-foreground">
                                 <span>VAT Deduction</span>
-                                <span>-₱{Number(selectedInvoice.vat_deduction).toFixed(2)}</span>
+                                <span>-{peso(Number(selectedInvoice.vat_deduction))}</span>
                             </div>
                         {/if}
                     {/if}
@@ -610,7 +609,7 @@
 
                 <div class="flex justify-between font-semibold">
                     <span>Total</span>
-                    <span>₱{Number(selectedInvoice.total_amount).toFixed(2)}</span>
+                    <span>{peso(Number(selectedInvoice.total_amount))}</span>
                 </div>
 
                 {#if selectedInvoice.status === "voided"}
@@ -633,7 +632,7 @@
                 {#if selectedInvoice.returns?.length}
                     <div class="space-y-2">
                         <p class="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                            Returns · ₱{Number(selectedInvoice.refunded_total).toFixed(2)} refunded
+                            Returns · {peso(Number(selectedInvoice.refunded_total))} refunded
                         </p>
                         {#each selectedInvoice.returns as returned (returned.id)}
                             <div class="flex items-center gap-2 text-sm rounded-md border px-3 py-2">
@@ -645,7 +644,7 @@
                                         {formatDate(returned.created_at)} · {returned.reason}
                                     </p>
                                 </div>
-                                <span class="tabular-nums">₱{Number(returned.refund_amount).toFixed(2)}</span>
+                                <span class="tabular-nums">{peso(Number(returned.refund_amount))}</span>
                                 <Button variant="ghost" size="icon" aria-label="Print return slip {returned.display_return_number}"
                                     onclick={() => printDocument(`/returns/${returned.id}/print`)}>
                                     <Printer class="size-4" />
@@ -687,7 +686,7 @@
 <AlertDialog.Root bind:open={voidDialogOpen}>
     <AlertDialog.Content>
         <AlertDialog.Header>
-            <AlertDialog.Title>Void Invoice #{selectedInvoice?.invoice_number}?</AlertDialog.Title>
+            <AlertDialog.Title>Void invoice {selectedInvoice ? invoiceNumber(selectedInvoice) : ""}?</AlertDialog.Title>
             <AlertDialog.Description>
                 This will void the invoice and restore stock for all items.
                 Per BIR requirements, voided invoices are retained in records.

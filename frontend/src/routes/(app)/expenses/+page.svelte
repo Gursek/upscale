@@ -475,10 +475,12 @@
     );
 </script>
 
+<svelte:head><title>Expenses · UpScale POS</title></svelte:head>
+
 <div class="min-h-screen bg-muted/30">
     <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
         <Wallet class="size-5 text-primary" />
-        <h1 class="font-semibold text-sm flex-1">Expenses</h1>
+        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Expenses</h1>
         <Button size="sm" onclick={openCreate}>
             <Plus class="size-4 mr-1" /> Record expense
         </Button>

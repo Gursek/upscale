@@ -156,12 +156,14 @@
     const STATUS_VARIANT = { draft: "secondary", finalized: "default", voided: "destructive" } as const;
 </script>
 
+<svelte:head><title>Pay run · UpScale POS</title></svelte:head>
+
 <div class="min-h-screen bg-muted/30 print:bg-white">
     <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10 print:hidden">
         <Button variant="ghost" size="icon" aria-label="Back to payroll" onclick={() => goto("/payroll")}>
             <ArrowLeft class="size-4" />
         </Button>
-        <h1 class="font-semibold text-sm flex-1">{run ? periodLabel(run) : "Pay run"}</h1>
+        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">{run ? periodLabel(run) : "Pay run"}</h1>
         <AppQuickNav current="/payroll" />
     </header>
 

@@ -90,7 +90,15 @@ def expected_drawer_cash(shift) -> Decimal:
     )
 
 
+def _member_name(membership_id):
+    if not membership_id:
+        return None
+    membership = db.session.get(Membership, membership_id)
+    return membership.user.actor_label if membership and membership.user else None
+
+
 def _shift_to_dict(shift, *, include_adjustments=False):
+    branch = db.session.get(Branch, shift.branch_id)
     result = {
         "id": shift.id,
         "organization_id": shift.organization_id,
@@ -99,6 +107,10 @@ def _shift_to_dict(shift, *, include_adjustments=False):
         "cashier_membership_id": shift.cashier_membership_id,
         "opened_by_membership_id": shift.opened_by_membership_id,
         "closed_by_membership_id": shift.closed_by_membership_id,
+        "branch_name": branch.name if branch else None,
+        "cashier_name": _member_name(shift.cashier_membership_id),
+        "opened_by_name": _member_name(shift.opened_by_membership_id),
+        "closed_by_name": _member_name(shift.closed_by_membership_id),
         "business_date": shift.business_date.isoformat(),
         "status": shift.status,
         "opened_at": shift.opened_at.isoformat() if shift.opened_at else None,

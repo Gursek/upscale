@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { dateTime, invoiceNumber } from "$lib/format";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { auth } from "$lib/stores/auth";
@@ -9,13 +10,17 @@
     import NotificationBell from "$lib/components/NotificationBell.svelte";
     import { can } from "$lib/permissions";
     import * as Dialog from "$lib/components/ui/dialog";
+    import { subscribeQueuedRequests } from "$lib/offline-queue";
     import {
-        AlertTriangle, Beef, Carrot, Check, CloudOff, FileBarChart, Fish, LayoutDashboard,
+        AlertTriangle, Beef, Carrot, Check, CloudCheck, CloudOff, CloudUpload, FileBarChart, Fish, LayoutDashboard,
         Loader2, LogOut, Package, PhilippinePeso, ReceiptText, RefreshCw, Settings, ShoppingBag,
         ShoppingCart, Truck, Wifi
     } from "lucide-svelte";
 
     let loading = $state(true);
+    // Sales rung up offline on this device and not yet on the server.
+    let waitingToSync = $state(0);
+    let needsManager = $state(0);
     let chartLoading = $state(false);
     let error = $state("");
     let dashboard = $state<any>(null);
@@ -69,7 +74,12 @@
         window.addEventListener("online", setOnline);
         window.addEventListener("offline", setOffline);
         loadDashboard();
+        const stopQueue = subscribeQueuedRequests((requests) => {
+            needsManager = requests.filter((queued) => queued.status === "needs_manager_review").length;
+            waitingToSync = requests.length - needsManager;
+        });
         return () => {
+            stopQueue();
             window.removeEventListener("online", setOnline);
             window.removeEventListener("offline", setOffline);
         };
@@ -177,16 +187,18 @@
     }
 </script>
 
+<svelte:head><title>Dashboard · UpScale POS</title></svelte:head>
+
 <div class="min-h-screen bg-muted/30">
     <header class="bg-background border-b px-4 py-3 sticky top-0 z-10">
         <div class="max-w-6xl mx-auto flex items-center gap-3">
-            <LayoutDashboard class="size-5 text-primary" />
-            <div class="flex-1">
-                <h1 class="font-semibold text-sm">{user?.business_name ?? "UpScale POS"}</h1>
-                <p class="text-xs text-muted-foreground">Scale-ready sales, inventory, and reports</p>
+            <LayoutDashboard class="size-5 shrink-0 text-primary" />
+            <div class="min-w-0 flex-1">
+                <h1 class="truncate font-semibold text-sm">{user?.business_name ?? "UpScale POS"}</h1>
+                <p class="hidden truncate text-xs text-muted-foreground sm:block">Scale-ready sales, inventory, and reports</p>
             </div>
-            <div class="flex items-center gap-1 text-xs {online ? 'text-green-700' : 'text-destructive'}" role="status">
-                {#if online}<Wifi class="size-3.5" /> Online{:else}<CloudOff class="size-3.5" /> Offline{/if}
+            <div class="flex shrink-0 items-center gap-1 text-xs {online ? 'text-green-700' : 'text-destructive'}" role="status" aria-label={online ? "Online" : "Offline"}>
+                {#if online}<Wifi class="size-3.5" /><span class="hidden sm:inline">Online</span>{:else}<CloudOff class="size-3.5" /><span class="hidden sm:inline">Offline</span>{/if}
             </div>
             <NotificationBell />
             <Button variant="ghost" size="icon" class="hover:bg-primary! hover:text-primary-foreground!" aria-label="Refresh dashboard" onclick={loadDashboard}>
@@ -234,11 +246,29 @@
                     <p class="text-xs text-muted-foreground">Low stock alerts</p>
                     <p class="text-xl font-semibold mt-1">{dashboard.low_stock_count}</p>
                 </div>
-                <div class="bg-background rounded-xl border p-4">
-                    <CloudOff class="size-5 text-muted-foreground mb-3" />
-                    <p class="text-xs text-muted-foreground">Cloud sync</p>
-                    <p class="text-xl font-semibold mt-1">Coming soon</p>
-                </div>
+                <button
+                    class="bg-background rounded-xl border p-4 text-left hover:border-primary/40"
+                    onclick={() => goto("/offline")}
+                    aria-label="Offline sales on this device"
+                >
+                    {#if needsManager > 0}
+                        <CloudOff class="size-5 text-destructive mb-3" />
+                    {:else if waitingToSync > 0}
+                        <CloudUpload class="size-5 text-amber-600 mb-3" />
+                    {:else}
+                        <CloudCheck class="size-5 text-green-700 mb-3" />
+                    {/if}
+                    <p class="text-xs text-muted-foreground">Offline sales on this device</p>
+                    <p class="text-xl font-semibold mt-1">
+                        {#if needsManager > 0}
+                            {needsManager} need a manager
+                        {:else if waitingToSync > 0}
+                            {waitingToSync} waiting to sync
+                        {:else}
+                            All synced
+                        {/if}
+                    </p>
+                </button>
             </section>
 
             <nav class="grid grid-cols-2 md:grid-cols-5 gap-3" aria-label="Quick access">
@@ -268,7 +298,7 @@
                         <div class="h-full flex items-end gap-2 transition-opacity {chartLoading ? 'opacity-40' : 'opacity-100'}">
                             {#each dashboard.sales_series as point}
                                 <div class="flex-1 h-full flex flex-col justify-end items-center gap-1">
-                                    <span class="text-[10px] text-muted-foreground">{formatCurrency(point.total)}</span>
+                                    <span class="text-[10px] text-muted-foreground {point.total > 0 ? '' : 'invisible'}">{formatCurrency(point.total)}</span>
                                     <div
                                         class="w-full bg-primary rounded-t-lg min-h-1"
                                         style="height: {Math.max(3, (point.total / maxDailySales) * 85)}%"
@@ -314,8 +344,8 @@
                             <li class="py-3 flex items-center gap-3">
                                 <ReceiptText class="size-4 text-muted-foreground" />
                                 <div class="flex-1">
-                                    <p class="font-mono text-sm">#{transaction.invoice_number}</p>
-                                    <p class="text-xs text-muted-foreground">{new Date(transaction.date_time).toLocaleString("en-PH", { timeZone: "Asia/Manila" })}</p>
+                                    <p class="font-mono text-sm">{invoiceNumber(transaction)}</p>
+                                    <p class="text-xs text-muted-foreground">{dateTime(transaction.date_time)}</p>
                                 </div>
                                 <span class="text-xs capitalize {transaction.status === 'voided' ? 'text-destructive' : 'text-green-700'}">{transaction.status}</span>
                                 <span class="font-semibold text-sm">{formatCurrency(transaction.total_amount)}</span>

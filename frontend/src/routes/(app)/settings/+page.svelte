@@ -186,11 +186,13 @@
     }
 </script>
 
+<svelte:head><title>Settings · UpScale POS</title></svelte:head>
+
 <div class="min-h-screen bg-muted/30">
 
     <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
         <Settings class="size-5 text-primary" />
-        <h1 class="font-semibold text-sm flex-1">Settings</h1>
+        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Settings</h1>
         <AppQuickNav current="/settings" />
     </header>
 

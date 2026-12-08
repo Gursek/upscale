@@ -115,6 +115,8 @@
     }
 </script>
 
+<svelte:head><title>Sign in · UpScale POS</title></svelte:head>
+
 <div class="min-h-screen bg-[radial-gradient(circle_at_top_left,hsl(var(--primary)/0.14),transparent_34%),hsl(var(--muted)/0.35)] p-4">
     <div class="mx-auto grid min-h-[calc(100vh-2rem)] w-full max-w-6xl items-center gap-6 lg:grid-cols-[1.1fr_0.9fr]">
         <section class="hidden lg:block space-y-6">

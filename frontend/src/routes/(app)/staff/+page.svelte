@@ -196,7 +196,7 @@
 <div class="min-h-screen bg-muted/30">
     <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
         <UserCog class="size-5 text-primary" />
-        <h1 class="font-semibold text-sm flex-1">Staff & access</h1>
+        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Staff & access</h1>
         <AppQuickNav current="/staff" />
     </header>
 

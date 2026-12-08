@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { peso } from "$lib/format";
     import { onMount } from "svelte";
     import { auth } from "$lib/stores/auth";
     import { apiFetch, apiJson, API_BASE } from "$lib/api";
@@ -315,7 +316,14 @@
 
     function formatStock(value: number | null | undefined, unit: string) {
         if (value == null) return "—";
-        return `${Number(value).toFixed(unit === "kg" ? 3 : 0)} ${unit}`;
+        const amount = Number(value).toLocaleString("en-PH", {
+            maximumFractionDigits: unit === "kg" ? 3 : 0,
+        });
+        return `${amount} ${unit}`;
+    }
+
+    function formatAlert(value: number | null | undefined, unit: string) {
+        return Number(value ?? 0) > 0 ? formatStock(value, unit) : "Off";
     }
 
     const actionLabels: Record<string, string> = {
@@ -504,12 +512,46 @@
     };
 </script>
 
+<svelte:head><title>Inventory · UpScale POS</title></svelte:head>
+
+{#snippet productActions(product: any)}
+                                    {#if can($auth, "inventory")}
+                                    <Button variant="ghost" size="icon" class="size-10"
+                                        aria-label="Restock {product.name}"
+                                        onclick={() => openRestockDialog(product)}>
+                                        <PackagePlus class="size-4" />
+                                    </Button>
+                                    <Button variant="ghost" size="icon" class="size-10"
+                                        aria-label="Deduct stock for {product.name}"
+                                        onclick={() => openAdjustDialog(product, "deduct")}>
+                                        <PackageMinus class="size-4" />
+                                    </Button>
+                                    <Button variant="ghost" size="icon" class="size-10"
+                                        aria-label="Adjust stock for {product.name}"
+                                        onclick={() => openAdjustDialog(product)}>
+                                        <SlidersHorizontal class="size-4" />
+                                    </Button>
+                                    {/if}
+                                    {#if can($auth, "products")}
+                                    <Button variant="ghost" size="icon" class="size-10"
+                                        aria-label="Edit {product.name}"
+                                        onclick={() => openEditDialog(product)}>
+                                        <Pencil class="size-4" />
+                                    </Button>
+                                    <Button variant="ghost" size="icon" class="size-10"
+                                        aria-label="Archive {product.name}"
+                                        onclick={() => { selectedProduct = product; archiveDialogOpen = true; }}>
+                                        <Archive class="size-4" />
+                                    </Button>
+                                    {/if}
+{/snippet}
+
 <div class="min-h-screen bg-muted/30">
 
     <!-- Header -->
     <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
         <Package class="size-5 text-primary" />
-        <h1 class="font-semibold text-sm flex-1">Inventory</h1>
+        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Inventory</h1>
         {#if can($auth, "products")}
         <Button size="sm" onclick={openCreateDialog} aria-label="Add new product">
             <Plus class="size-4 mr-1" /> Add Product
@@ -692,7 +734,45 @@
                     </div>
                 {:else}
                     <div class="overflow-hidden rounded-xl border bg-background shadow-sm">
-                        <div class="overflow-x-auto">
+                        <ul class="divide-y lg:hidden" aria-label="Active products">
+                            {#each paginatedProducts as product (product.id)}
+                                <li class="space-y-3 px-4 py-3">
+                                    <div class="flex items-start gap-3">
+                                        <div class="size-12 rounded-lg bg-muted overflow-hidden flex items-center justify-center text-2xl shrink-0">
+                                            {#if productImageUrl(product.image_url)}
+                                                <img src={productImageUrl(product.image_url)} alt="" class="size-full object-cover" />
+                                            {:else}
+                                                {categoryEmoji[product.category] ?? "📦"}
+                                            {/if}
+                                        </div>
+                                        <div class="min-w-0 flex-1">
+                                            <p class="font-medium text-sm">{product.name}</p>
+                                            <p class="text-xs text-muted-foreground">
+                                                {categoryLabels[product.category] ?? product.category}{product.cut_type ? ` · ${product.cut_type}` : ""}{product.sku ? ` · SKU ${product.sku}` : ""}
+                                            </p>
+                                        </div>
+                                        <div class="text-right">
+                                            <p class="whitespace-nowrap text-sm font-semibold">{peso(Number(product.price))}</p>
+                                            <p class="text-xs text-muted-foreground">{product.pricing_type === "per_kg" ? "per kg" : product.unit === "pcs" ? "each" : `per ${product.unit}`}</p>
+                                        </div>
+                                    </div>
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <div class="flex items-center gap-2 text-sm">
+                                            <span class="font-semibold">{formatStock(product.stock_quantity, product.unit)}</span>
+                                            {#if stockStatus(product) === "out"}
+                                                <Badge variant="destructive">Out</Badge>
+                                            {:else if stockStatus(product) === "low"}
+                                                <Badge variant="destructive" class="gap-1"><AlertTriangle class="size-3" /> Low</Badge>
+                                            {/if}
+                                        </div>
+                                        <div class="flex items-center gap-1">
+                                            {@render productActions(product)}
+                                        </div>
+                                    </div>
+                                </li>
+                            {/each}
+                        </ul>
+                        <div class="hidden overflow-x-auto lg:block">
                             <div class="grid min-w-[960px] grid-cols-[minmax(260px,1.4fr)_110px_110px_130px_120px_110px_260px] gap-3 border-b bg-muted/50 px-4 py-3 text-xs font-medium text-muted-foreground">
                                 <span>Product</span>
                                 <span>Category</span>
@@ -743,38 +823,10 @@
                                         <Badge variant="secondary">In stock</Badge>
                                     {/if}
                                 </div>
-                                <p class="whitespace-nowrap text-sm">{formatStock(product.low_stock_threshold, product.unit)}</p>
-                                <p class="whitespace-nowrap text-sm font-medium">₱{Number(product.price).toFixed(2)}</p>
+                                <p class="whitespace-nowrap text-sm {Number(product.low_stock_threshold) > 0 ? '' : 'text-muted-foreground'}">{formatAlert(product.low_stock_threshold, product.unit)}</p>
+                                <p class="whitespace-nowrap text-sm font-medium">{peso(Number(product.price))}</p>
                                 <div class="flex items-center justify-end gap-1 shrink-0">
-                                    {#if can($auth, "inventory")}
-                                    <Button variant="ghost" size="icon" class="size-10"
-                                        aria-label="Restock {product.name}"
-                                        onclick={() => openRestockDialog(product)}>
-                                        <PackagePlus class="size-4" />
-                                    </Button>
-                                    <Button variant="ghost" size="icon" class="size-10"
-                                        aria-label="Deduct stock for {product.name}"
-                                        onclick={() => openAdjustDialog(product, "deduct")}>
-                                        <PackageMinus class="size-4" />
-                                    </Button>
-                                    <Button variant="ghost" size="icon" class="size-10"
-                                        aria-label="Adjust stock for {product.name}"
-                                        onclick={() => openAdjustDialog(product)}>
-                                        <SlidersHorizontal class="size-4" />
-                                    </Button>
-                                    {/if}
-                                    {#if can($auth, "products")}
-                                    <Button variant="ghost" size="icon" class="size-10"
-                                        aria-label="Edit {product.name}"
-                                        onclick={() => openEditDialog(product)}>
-                                        <Pencil class="size-4" />
-                                    </Button>
-                                    <Button variant="ghost" size="icon" class="size-10"
-                                        aria-label="Archive {product.name}"
-                                        onclick={() => { selectedProduct = product; archiveDialogOpen = true; }}>
-                                        <Archive class="size-4" />
-                                    </Button>
-                                    {/if}
+                                    {@render productActions(product)}
                                 </div>
                             </div>
                         {/each}

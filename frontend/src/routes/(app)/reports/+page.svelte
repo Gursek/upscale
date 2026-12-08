@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { invoiceNumber } from "$lib/format";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { apiFetch, apiJson } from "$lib/api";
@@ -265,15 +266,17 @@
     }
 </script>
 
+<svelte:head><title>BIR reports · UpScale POS</title></svelte:head>
+
 <div class="min-h-screen bg-muted/30">
     <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-20">
         <Button variant="ghost" size="icon" aria-label="Go back" onclick={() => history.back()}>
             <ArrowLeft class="size-4" />
         </Button>
         <FileBarChart class="size-5 text-primary" />
-        <div class="flex-1">
-            <h1 class="font-semibold text-sm">BIR Reports</h1>
-            <p class="text-xs text-muted-foreground">Compliance reports and electronic journals</p>
+        <div class="min-w-0 flex-1">
+            <h1 class="truncate font-semibold text-sm">BIR Reports</h1>
+            <p class="hidden truncate text-xs text-muted-foreground sm:block">Compliance reports and electronic journals</p>
         </div>
         <AppQuickNav current="/reports" />
     </header>
@@ -360,7 +363,7 @@
                                     {#each dailyInvoices as invoice}
                                         <Table.Row>
                                             <Table.Cell class="font-mono">
-                                                #{invoice.display_invoice_number ?? invoice.invoice_number}
+                                                {invoiceNumber(invoice)}
                                                 {#if multiTerminal && invoice.terminal_code}<span class="block text-xs text-muted-foreground font-sans">{invoice.terminal_code}</span>{/if}
                                             </Table.Cell>
                                             <Table.Cell>{formatDateTime(invoice.date_time)}</Table.Cell>
@@ -373,7 +376,7 @@
                                 <Table.Footer>
                                     <Table.Row>
                                         <Table.Cell colspan={2} class="font-semibold">Totals</Table.Cell>
-                                        <Table.Cell>{dailyTransactions} transactions / {dailyVoids} voids</Table.Cell>
+                                        <Table.Cell>{dailyTransactions} {dailyTransactions === 1 ? "sale" : "sales"} · {dailyVoids} {dailyVoids === 1 ? "void" : "voids"}</Table.Cell>
                                         <Table.Cell class="text-right font-bold">{money(dailySales)}</Table.Cell>
                                         <Table.Cell></Table.Cell>
                                     </Table.Row>

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { peso } from "$lib/format";
     import { onMount } from "svelte";
     import { apiFetch, apiJson } from "$lib/api";
     import { refreshNotifications } from "$lib/stores/notifications";
@@ -60,7 +61,7 @@
     }
 
     function money(value: number) {
-        return `₱${Number(value).toFixed(2)}`;
+        return peso(value);
     }
 
     function why(sale: LateSale) {

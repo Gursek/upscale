@@ -21,7 +21,7 @@
 </script>
 
 <svelte:head>
-	<title>Offline | UpScale POS</title>
+	<title>Offline sales · UpScale POS</title>
 </svelte:head>
 
 <main class="min-h-screen bg-muted/30 px-4 py-8">

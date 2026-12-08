@@ -300,22 +300,7 @@ def create_return():
     return jsonify(return_document_to_dict(document)), 201
 
 
-@returns_bp.route("/export", methods=["GET"])
-@jwt_required()
-@permission_required("reports")
-def export_returns():
-    """Refund report for one business date (all terminals in scope)."""
-    try:
-        day = _parse_date(request.args.get("date")) or business_today(
-            db.session.get(User, business_account_id()).business_day_cutoff
-        )
-        args = request.args.to_dict()
-        args["date"] = day.isoformat()
-        documents = _returns_for_report(args)
-    except (TenantScopeError, ReturnError) as exc:
-        return jsonify({"error": str(exc)}), getattr(exc, "status_code", getattr(exc, "status", 400))
-
-    user = db.session.get(User, business_account_id())
+def build_returns_report(user, day, documents) -> BytesIO:
     wb = Workbook()
     ws = wb.active
     ws.title = "Returns"
@@ -373,6 +358,26 @@ def export_returns():
     output = BytesIO()
     wb.save(output)
     output.seek(0)
+    return output
+
+
+@returns_bp.route("/export", methods=["GET"])
+@jwt_required()
+@permission_required("reports")
+def export_returns():
+    """Refund report for one business date (all terminals in scope)."""
+    try:
+        day = _parse_date(request.args.get("date")) or business_today(
+            db.session.get(User, business_account_id()).business_day_cutoff
+        )
+        args = request.args.to_dict()
+        args["date"] = day.isoformat()
+        documents = _returns_for_report(args)
+    except (TenantScopeError, ReturnError) as exc:
+        return jsonify({"error": str(exc)}), getattr(exc, "status_code", getattr(exc, "status", 400))
+
+    user = db.session.get(User, business_account_id())
+    output = build_returns_report(user, day, documents)
     add_audit_event(
         user_id=user.id,
         entity_type="returns_report",

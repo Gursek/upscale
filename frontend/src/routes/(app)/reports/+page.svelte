@@ -15,7 +15,7 @@
     } from "$lib/terminals";
     import {
         ArrowLeft, BookOpenText, ChevronDown, ChevronUp, Download,
-        FileBarChart, FileClock, Loader2, LockKeyhole, Play, ReceiptText, ShieldCheck, ShieldAlert
+        FileArchive, FileBarChart, FileClock, Loader2, LockKeyhole, Play, ReceiptText, ShieldCheck, ShieldAlert
     } from "lucide-svelte";
 
     let activeTab = $state("daily");
@@ -28,6 +28,9 @@
     let selectedDate = $state(phDateString());
     let journalStartDate = $state(phDateString());
     let journalEndDate = $state(phDateString());
+    let archiveStartDate = $state(phDateString().slice(0, 8) + "01");
+    let archiveEndDate = $state(phDateString());
+    let archiving = $state(false);
     let savedJournals = $state<any[]>([]);
     let savedLoading = $state(false);
     let verifying = $state(false);
@@ -114,6 +117,22 @@
         } else {
             successMessage = message;
             setTimeout(() => successMessage = "", 4000);
+        }
+    }
+
+    async function downloadRecordsArchive() {
+        if (!archiveStartDate || !archiveEndDate) {
+            flash("Choose a start and end date", true);
+            return;
+        }
+        archiving = true;
+        try {
+            await downloadFile(
+                `/records/export?start=${archiveStartDate}&end=${archiveEndDate}`,
+                `records-${archiveStartDate}-to-${archiveEndDate}.zip`
+            );
+        } finally {
+            archiving = false;
         }
     }
 
@@ -266,6 +285,26 @@
         {#if loading}
             <div class="h-64 flex items-center justify-center"><Loader2 class="size-6 animate-spin text-muted-foreground" /></div>
         {:else}
+            <section class="bg-background border rounded-xl p-4 mb-4 flex flex-col md:flex-row md:items-end gap-3">
+                <div class="flex-1">
+                    <h2 class="font-semibold flex items-center gap-2"><FileArchive class="size-4 text-primary" /> All records for a period</h2>
+                    <p class="text-sm text-muted-foreground mt-1">One ZIP with this branch's invoice registers, discount books, returns, Z-Readings, saved e-journals and activity log, ready to hand to the BIR or your accountant. Up to 31 days at a time.</p>
+                </div>
+                <div class="flex flex-wrap items-end gap-2">
+                    <div class="space-y-1">
+                        <label for="archive-start" class="text-xs font-medium">From</label>
+                        <Input id="archive-start" type="date" bind:value={archiveStartDate} max={archiveEndDate} />
+                    </div>
+                    <div class="space-y-1">
+                        <label for="archive-end" class="text-xs font-medium">To</label>
+                        <Input id="archive-end" type="date" bind:value={archiveEndDate} min={archiveStartDate} />
+                    </div>
+                    <Button onclick={downloadRecordsArchive} disabled={archiving}>
+                        {#if archiving}<Loader2 class="animate-spin" />{:else}<Download />{/if}
+                        Download ZIP
+                    </Button>
+                </div>
+            </section>
             <Tabs.Root bind:value={activeTab}>
                 <Tabs.List class="grid w-full grid-cols-2 md:grid-cols-4 mb-4">
                     <Tabs.Trigger value="daily"><ReceiptText /> POS Daily</Tabs.Trigger>

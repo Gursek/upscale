@@ -7,7 +7,7 @@
     import { Label } from "$lib/components/ui/label";
     import * as Dialog from "$lib/components/ui/dialog";
     import * as AlertDialog from "$lib/components/ui/alert-dialog";
-    import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
     import {
         Plus, Pencil, Archive, RotateCcw, Trash2,
         Loader2, Users, Search, Phone, Package, MapPin, Wallet
@@ -195,16 +195,13 @@
 
 <svelte:head><title>Suppliers · UpScale POS</title></svelte:head>
 
-<div class="min-h-screen bg-muted/30">
+<div class="min-h-app bg-muted/30">
 
-    <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
-        <Users class="size-5 text-primary" />
-        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Suppliers</h1>
-        <Button size="sm" onclick={openCreateDialog} aria-label="Add new supplier">
-            <Plus class="size-4 mr-1" /> Add Supplier
-        </Button>
-        <AppQuickNav current="/suppliers" />
-    </header>
+    <PageHeader title="Suppliers">
+        {#snippet actions()}
+            <Button onclick={openCreateDialog} aria-label="Add new supplier"><Plus class="size-4" /> Add supplier</Button>
+        {/snippet}
+    </PageHeader>
 
     {#if error}
         <div class="bg-destructive/10 text-destructive text-sm px-4 py-2 text-center" role="alert">{error}</div>

@@ -8,17 +8,14 @@
         loadOpenShifts, METHOD_LABELS, peso, periodLabel, shortDate,
         type OpenShift, type PayLine, type PayRun, type Terminal,
     } from "$lib/payroll";
-    import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
     import PaymentSourcePicker from "$lib/components/PaymentSourcePicker.svelte";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
     import { Label } from "$lib/components/ui/label";
     import { Badge } from "$lib/components/ui/badge";
     import * as Dialog from "$lib/components/ui/dialog";
-    import {
-        ArrowLeft, Ban, Check, ChevronDown, ChevronRight, HandCoins, Loader2, Lock, Printer,
-        RefreshCw, Trash2, Undo2, Wallet,
-    } from "lucide-svelte";
+    import { Ban, Check, ChevronDown, ChevronRight, HandCoins, Loader2, Lock, Printer, RefreshCw, Trash2, Undo2, Wallet } from "lucide-svelte";
 
     const runId = Number(page.params.id);
 
@@ -158,14 +155,8 @@
 
 <svelte:head><title>Pay run · UpScale POS</title></svelte:head>
 
-<div class="min-h-screen bg-muted/30 print:bg-white">
-    <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10 print:hidden">
-        <Button variant="ghost" size="icon" aria-label="Back to payroll" onclick={() => goto("/payroll")}>
-            <ArrowLeft class="size-4" />
-        </Button>
-        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">{run ? periodLabel(run) : "Pay run"}</h1>
-        <AppQuickNav current="/payroll" />
-    </header>
+<div class="min-h-app bg-muted/30 print:bg-white">
+    <PageHeader title={run ? periodLabel(run) : "Pay run"} back="/payroll" backLabel="Back to payroll" class="print:hidden" />
 
     {#if message}
         <div class="bg-green-500/10 text-green-700 text-sm px-4 py-2 text-center print:hidden" role="status">{message}</div>

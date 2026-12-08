@@ -9,15 +9,12 @@
     import * as Dialog from "$lib/components/ui/dialog";
     import * as Tabs from "$lib/components/ui/tabs";
     import * as Table from "$lib/components/ui/table";
-    import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
     import TerminalSelect from "$lib/components/TerminalSelect.svelte";
     import {
         needsTerminalPick, rememberTerminal, terminalLabel, terminalPayload, terminalState,
     } from "$lib/terminals";
-    import {
-        ArrowLeft, BookOpenText, ChevronDown, ChevronUp, Download,
-        FileArchive, FileBarChart, FileClock, Loader2, LockKeyhole, Play, ReceiptText, ShieldCheck, ShieldAlert
-    } from "lucide-svelte";
+    import { BookOpenText, ChevronDown, ChevronUp, Download, FileArchive, FileBarChart, FileClock, Loader2, LockKeyhole, Play, ReceiptText, ShieldCheck, ShieldAlert } from "lucide-svelte";
 
     let activeTab = $state("daily");
     let invoices = $state<any[]>([]);
@@ -268,18 +265,8 @@
 
 <svelte:head><title>BIR reports · UpScale POS</title></svelte:head>
 
-<div class="min-h-screen bg-muted/30">
-    <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-20">
-        <Button variant="ghost" size="icon" aria-label="Go back" onclick={() => history.back()}>
-            <ArrowLeft class="size-4" />
-        </Button>
-        <FileBarChart class="size-5 text-primary" />
-        <div class="min-w-0 flex-1">
-            <h1 class="truncate font-semibold text-sm">BIR Reports</h1>
-            <p class="hidden truncate text-xs text-muted-foreground sm:block">Compliance reports and electronic journals</p>
-        </div>
-        <AppQuickNav current="/reports" />
-    </header>
+<div class="min-h-app bg-muted/30">
+    <PageHeader title="BIR reports" subtitle="Compliance reports and electronic journals" />
 
     {#if error}<div class="bg-destructive/10 text-destructive text-sm px-4 py-2 text-center" role="alert">{error}</div>{/if}
     {#if successMessage}<div class="bg-green-500/10 text-green-700 text-sm px-4 py-2 text-center" role="status">{successMessage}</div>{/if}

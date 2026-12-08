@@ -3,17 +3,17 @@
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { auth } from "$lib/stores/auth";
-    import { apiJson, revokeCurrentSession } from "$lib/api";
+    import { apiJson } from "$lib/api";
     import { Button } from "$lib/components/ui/button";
     import ProductTour from "$lib/components/ProductTour.svelte";
     import IntegrityStatus from "$lib/components/IntegrityStatus.svelte";
-    import NotificationBell from "$lib/components/NotificationBell.svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
     import { can } from "$lib/permissions";
     import * as Dialog from "$lib/components/ui/dialog";
     import { subscribeQueuedRequests } from "$lib/offline-queue";
     import {
-        AlertTriangle, Beef, Carrot, Check, CloudCheck, CloudOff, CloudUpload, FileBarChart, Fish, LayoutDashboard,
-        Loader2, LogOut, Package, PhilippinePeso, ReceiptText, RefreshCw, Settings, ShoppingBag,
+        AlertTriangle, Beef, Carrot, Check, CloudCheck, CloudOff, CloudUpload, FileBarChart, Fish,
+        Loader2, Package, PhilippinePeso, ReceiptText, RefreshCw, ShoppingBag,
         ShoppingCart, Truck, Wifi
     } from "lucide-svelte";
 
@@ -168,12 +168,6 @@
         }
     }
 
-    async function logout() {
-        await revokeCurrentSession();
-        auth.logout();
-        goto("/login");
-    }
-
     function closeTutorial() {
         tutorialOpen = false;
         localStorage.setItem("upscale_dashboard_tutorial_seen", "true");
@@ -189,29 +183,17 @@
 
 <svelte:head><title>Dashboard · UpScale POS</title></svelte:head>
 
-<div class="min-h-screen bg-muted/30">
-    <header class="bg-background border-b px-4 py-3 sticky top-0 z-10">
-        <div class="max-w-6xl mx-auto flex items-center gap-3">
-            <LayoutDashboard class="size-5 shrink-0 text-primary" />
-            <div class="min-w-0 flex-1">
-                <h1 class="truncate font-semibold text-sm">{user?.business_name ?? "UpScale POS"}</h1>
-                <p class="hidden truncate text-xs text-muted-foreground sm:block">Scale-ready sales, inventory, and reports</p>
-            </div>
-            <div class="flex shrink-0 items-center gap-1 text-xs {online ? 'text-green-700' : 'text-destructive'}" role="status" aria-label={online ? "Online" : "Offline"}>
+<div class="min-h-app bg-muted/30">
+    <PageHeader title="Dashboard" subtitle={[user?.business_name, user?.context.branch_name].filter(Boolean).join(" · ")}>
+        {#snippet actions()}
+            <div class="flex items-center gap-1 text-xs {online ? 'text-green-700' : 'text-destructive'}" role="status" aria-label={online ? "Online" : "Offline"}>
                 {#if online}<Wifi class="size-3.5" /><span class="hidden sm:inline">Online</span>{:else}<CloudOff class="size-3.5" /><span class="hidden sm:inline">Offline</span>{/if}
             </div>
-            <NotificationBell />
-            <Button variant="ghost" size="icon" class="hover:bg-primary! hover:text-primary-foreground!" aria-label="Refresh dashboard" onclick={loadDashboard}>
+            <Button variant="ghost" size="icon" class="size-10" aria-label="Refresh dashboard" title="Refresh" onclick={loadDashboard}>
                 <RefreshCw class="size-4" />
             </Button>
-            <Button data-tour="settings" variant="ghost" size="icon" class="hover:bg-primary! hover:text-primary-foreground!" aria-label="Settings" onclick={() => goto("/settings")}>
-                <Settings class="size-4" />
-            </Button>
-            <Button variant="ghost" size="icon" class="hover:bg-primary! hover:text-primary-foreground!" aria-label="Log out" onclick={logout}>
-                <LogOut class="size-4" />
-            </Button>
-        </div>
-    </header>
+        {/snippet}
+    </PageHeader>
 
     {#if error}
         <div class="bg-destructive/10 text-destructive text-sm px-4 py-2 text-center" role="alert">{error}</div>

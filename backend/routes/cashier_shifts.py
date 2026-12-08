@@ -14,6 +14,7 @@ from models.terminal import Terminal
 from services.auth_context import current_membership, membership_is_active, acting_user, business_account_id
 from services.business_time import business_today
 from services.compliance import add_audit_event
+from services.permissions import has_permission
 from services.rbac import permission_required, roles_required
 from services.tenant_scope import TenantScopeError, resolve_branch_id
 from services.shift_reconciliation import shift_reconciliation
@@ -36,8 +37,8 @@ def _money(value, field_name, *, required=True):
     return amount
 
 
-def _drawer_payouts(shift) -> Decimal:
-    """Cash paid out of this shift's drawer: expenses, vale, salaries, refunds."""
+def _drawer_payout_parts(shift) -> dict:
+    """Cash paid out of this shift's drawer, by kind: expenses, vale, salaries, refunds."""
     from models.expense import Expense
     from models.payroll import CashAdvance, PayRun, PayRunLine
     from models.sales_document import ReturnDocument
@@ -62,17 +63,21 @@ def _drawer_payouts(shift) -> Decimal:
         PayRunLine.paid_at.isnot(None),
         PayRun.status != "voided",
     ).scalar()
-    return (
-        total(Expense, Expense.amount, Expense.status == "active")
-        + total(CashAdvance, CashAdvance.amount, CashAdvance.status == "active")
-        + Decimal(str(salaries or 0))
-        + total(ReturnDocument, ReturnDocument.refund_amount)
-    )
+    return {
+        "expenses": total(Expense, Expense.amount, Expense.status == "active"),
+        "cash_advances": total(CashAdvance, CashAdvance.amount, CashAdvance.status == "active"),
+        "salaries": Decimal(str(salaries or 0)),
+        "refunds": total(ReturnDocument, ReturnDocument.refund_amount),
+    }
 
 
-def expected_drawer_cash(shift) -> Decimal:
-    """Opening float + active cash sales - drawer payouts, right now."""
-    cash_sales = db.session.query(
+def _drawer_payouts(shift) -> Decimal:
+    """Cash paid out of this shift's drawer: expenses, vale, salaries, refunds."""
+    return sum(_drawer_payout_parts(shift).values(), Decimal("0"))
+
+
+def _cash_sales(shift) -> Decimal:
+    value = db.session.query(
         db.func.coalesce(db.func.sum(Invoice.total_amount), 0)
     ).filter(
         Invoice.organization_id == shift.organization_id,
@@ -81,13 +86,38 @@ def expected_drawer_cash(shift) -> Decimal:
         Invoice.payment_mode == "cash",
         Invoice.status == "active",
     ).scalar()
+    return Decimal(str(value or 0))
+
+
+def expected_drawer_cash(shift) -> Decimal:
+    """Opening float + active cash sales - drawer payouts, right now."""
     # Cash paid out of the drawer for deliveries/expenses leaves the drawer,
     # so it reduces what the cashier must hand over. Sales totals are unchanged.
     return (
         Decimal(str(shift.opening_cash or 0))
-        + Decimal(str(cash_sales or 0))
+        + _cash_sales(shift)
         - _drawer_payouts(shift)
     )
+
+
+def _with_drawer_now(result, shift, membership):
+    """Add the live drawer breakdown to an open shift, for people who may close it.
+
+    Cashiers do not get it, so their count at close stays a blind count.
+    """
+    if shift.status == "open" and has_permission(membership, "shifts"):
+        opening = Decimal(str(shift.opening_cash or 0))
+        cash_sales = _cash_sales(shift)
+        parts = _drawer_payout_parts(shift)
+        payouts = sum(parts.values(), Decimal("0"))
+        result["drawer_now"] = {
+            "opening_cash": float(opening),
+            "cash_sales": float(cash_sales),
+            **{key: float(value) for key, value in parts.items()},
+            "payouts": float(payouts),
+            "expected_cash": float(opening + cash_sales - payouts),
+        }
+    return result
 
 
 def _member_name(membership_id):
@@ -180,7 +210,9 @@ def list_shifts():
     if membership.role == "cashier":
         query = query.filter_by(cashier_membership_id=membership.id)
     shifts = query.order_by(CashierShift.opened_at.desc()).all()
-    return jsonify([_shift_to_dict(shift) for shift in shifts]), 200
+    return jsonify([
+        _with_drawer_now(_shift_to_dict(shift), shift, membership) for shift in shifts
+    ]), 200
 
 
 @cashier_shifts_bp.route("/<int:shift_id>", methods=["GET"])
@@ -198,7 +230,9 @@ def get_shift(shift_id):
         return jsonify({"error": "Cashier shift not found"}), 404
     if membership.role == "cashier" and shift.cashier_membership_id != membership.id:
         return jsonify({"error": "Cashier shift not found"}), 404
-    return jsonify(_shift_to_dict(shift, include_adjustments=True)), 200
+    return jsonify(_with_drawer_now(
+        _shift_to_dict(shift, include_adjustments=True), shift, membership
+    )), 200
 
 
 @cashier_shifts_bp.route("/open", methods=["POST"])

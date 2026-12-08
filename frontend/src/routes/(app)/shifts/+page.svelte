@@ -13,7 +13,8 @@
     import { Label } from "$lib/components/ui/label";
     import { Badge } from "$lib/components/ui/badge";
     import * as Select from "$lib/components/ui/select";
-    import { Loader2, LockKeyhole, Monitor, Play, Store, WalletCards } from "lucide-svelte";
+    import * as Dialog from "$lib/components/ui/dialog";
+    import { Loader2, LockKeyhole, Monitor, Play, RefreshCw, ShoppingCart } from "lucide-svelte";
 
     type Terminal = {
         id: number;
@@ -48,6 +49,17 @@
             adjustment_count: number;
             reconciled_cash_variance: number | null;
         };
+        /** Only for people who may close shifts; cashiers count blind. */
+        drawer_now?: {
+            opening_cash: number;
+            cash_sales: number;
+            expenses: number;
+            cash_advances: number;
+            salaries: number;
+            refunds: number;
+            payouts: number;
+            expected_cash: number;
+        };
     };
 
     let user = $derived($auth);
@@ -64,7 +76,11 @@
     let error = $state("");
     let successMessage = $state("");
 
-    let canClose = $derived(user?.context.role === "owner" || user?.context.role === "manager");
+    let openDialog = $state(false);
+    let loadedAt = $state<Date | null>(null);
+    // The server lets anyone with the "shifts" permission close a shift.
+    let canClose = $derived(can(user, "shifts"));
+    let canOpen = $derived(can(user, "pos"));
     let openShifts = $derived(shifts.filter((shift) => shift.status === "open"));
     let closedShifts = $derived(shifts.filter((shift) => shift.status === "closed").slice(0, 20));
     let availableTerminals = $derived(
@@ -98,6 +114,36 @@
         return value === null ? "—" : peso(value);
     }
 
+    /** "Over by ₱5.00", "Short by ₱5.00" or "Drawer matches". */
+    function varianceLabel(value: number | null) {
+        if (value === null) return "—";
+        const cents = Math.round(value * 100);
+        if (cents === 0) return "Drawer matches";
+        return `${cents > 0 ? "Over" : "Short"} by ${peso(Math.abs(value))}`;
+    }
+
+    function varianceTone(value: number | null) {
+        if (value === null) return "text-muted-foreground";
+        const cents = Math.round(value * 100);
+        return cents === 0 ? "text-green-700" : cents > 0 ? "text-amber-700" : "text-destructive";
+    }
+
+    /** What the count would come to, against the live expected amount. */
+    function liveVariance(shift: CashierShift): number | null {
+        const raw = countedCash[shift.id];
+        if (!shift.drawer_now || raw === undefined || raw === "") return null;
+        const counted = Number(raw);
+        if (!Number.isFinite(counted)) return null;
+        return counted - shift.drawer_now.expected_cash;
+    }
+
+    function openDialogFresh() {
+        if (!availableTerminals.some((terminal) => String(terminal.id) === selectedTerminalId)) {
+            selectedTerminalId = availableTerminals[0] ? String(availableTerminals[0].id) : "";
+        }
+        openDialog = true;
+    }
+
     function flash(message: string, isError = false) {
         if (isError) {
             error = message;
@@ -118,6 +164,7 @@
             ]);
             terminals = terminalRows;
             shifts = shiftRows;
+            loadedAt = new Date();
             if (!availableTerminals.some((terminal) => String(terminal.id) === selectedTerminalId)) {
                 selectedTerminalId = availableTerminals[0] ? String(availableTerminals[0].id) : "";
             }
@@ -153,6 +200,7 @@
             });
             openingCash = "0.00";
             openingNotes = "";
+            openDialog = false;
             await loadShiftData(false);
             flash(`Shift opened on ${terminal.name}`);
         } catch (e: any) {
@@ -189,7 +237,7 @@
                 }),
             });
             await loadShiftData(false);
-            flash(`Shift closed. Cash variance: ${money(closed.cash_variance)}`);
+            flash(`Shift closed. ${varianceLabel(closed.cash_variance)}`);
         } catch (e: any) {
             flash(e.message || "Could not close shift", true);
         } finally {
@@ -201,7 +249,19 @@
 <svelte:head><title>Cashier shifts · UpScale POS</title></svelte:head>
 
 <div class="min-h-app bg-muted/30">
-    <PageHeader title="Cashier shifts" subtitle="Open and close cash drawers" />
+    <PageHeader
+        title="Cashier shifts"
+        subtitle={loading ? "Open and close cash drawers" : `${openShifts.length} open · ${availableTerminals.length} ${availableTerminals.length === 1 ? "terminal" : "terminals"} free`}
+    >
+        {#snippet actions()}
+            {#if canOpen}
+                <Button onclick={openDialogFresh} disabled={loading || availableTerminals.length === 0}
+                    title={availableTerminals.length === 0 ? "Every terminal already has an open shift" : undefined}>
+                    <Play class="size-4" /> Open a shift
+                </Button>
+            {/if}
+        {/snippet}
+    </PageHeader>
 
     {#if error}
         <div class="bg-destructive/10 px-4 py-2 text-center text-sm text-destructive" role="alert">{error}</div>
@@ -210,123 +270,105 @@
         <div class="bg-green-500/10 px-4 py-2 text-center text-sm text-green-700" role="status">{successMessage}</div>
     {/if}
 
-    <main class="mx-auto max-w-6xl space-y-5 p-4 pb-24">
+    <main class="mx-auto max-w-6xl space-y-6 p-4 md:p-6">
         {#if can(user, "sales.late")}
             <LateSalesPanel {terminals} onresolved={() => loadShiftData(false)} />
         {/if}
-        <section class="rounded-2xl border bg-background p-5 shadow-sm">
-            <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-                <div class="flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                    <WalletCards class="size-5" />
-                </div>
+
+        <section class="space-y-3" aria-labelledby="open-shifts-heading">
+            <div class="flex items-end gap-3">
                 <div class="flex-1">
-                    <h2 class="text-lg font-semibold">Open a shift</h2>
-                    <p class="text-sm text-muted-foreground">Count the drawer and select the physical terminal before accepting sales.</p>
+                    <h2 id="open-shifts-heading" class="font-semibold">Open drawers</h2>
+                    <p class="text-sm text-muted-foreground">Each drawer counts only the sales rung up on its own shift.</p>
                 </div>
-                <Button variant="outline" onclick={() => goto("/pos")} disabled={openShifts.length === 0}>
-                    Go to POS
-                </Button>
+                {#if openShifts.length && canClose}
+                    <Button variant="ghost" size="sm" class="h-9 text-muted-foreground" onclick={() => loadShiftData(false)} aria-label="Refresh drawer totals">
+                        <RefreshCw class="size-4" />
+                        <span class="hidden sm:inline">{loadedAt ? `As of ${loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Refresh"}</span>
+                    </Button>
+                {/if}
             </div>
 
             {#if loading}
                 <div class="flex h-28 items-center justify-center"><Loader2 class="size-6 animate-spin text-muted-foreground" /></div>
-            {:else}
-                <form class="mt-5 grid gap-4 md:grid-cols-[minmax(0,1.4fr)_minmax(0,0.7fr)_minmax(0,1fr)_auto] md:items-end" onsubmit={(event) => { event.preventDefault(); openShift(); }}>
-                    <div class="space-y-2">
-                        <Label for="shift-terminal">Available terminal</Label>
-                        <Select.Root type="single" bind:value={selectedTerminalId}>
-                            <Select.Trigger id="shift-terminal" class="h-11 w-full" aria-label="Available terminal">
-                                <span data-slot="select-value">
-                                    {#if selectedTerminalId}
-                                        {@const selected = terminals.find((terminal) => String(terminal.id) === selectedTerminalId)}
-                                        {selected?.name} ({selected?.code})
-                                    {:else}
-                                        No available terminal
-                                    {/if}
-                                </span>
-                            </Select.Trigger>
-                            <Select.Content>
-                                {#each availableTerminals as terminal}
-                                    <Select.Item value={String(terminal.id)}>{terminal.name} ({terminal.code})</Select.Item>
-                                {/each}
-                            </Select.Content>
-                        </Select.Root>
-                    </div>
-                    <div class="space-y-2">
-                        <Label for="opening-cash">Opening cash</Label>
-                        <Input id="opening-cash" type="number" min="0" step="0.01" bind:value={openingCash} />
-                    </div>
-                    <div class="space-y-2">
-                        <Label for="opening-notes">Opening notes <span class="font-normal text-muted-foreground">(optional)</span></Label>
-                        <Input id="opening-notes" bind:value={openingNotes} placeholder="Drawer count verified" />
-                    </div>
-                    <Button type="submit" class="h-11" disabled={saving || !selectedTerminalId} aria-busy={saving}>
-                        {#if saving}<Loader2 class="mr-2 size-4 animate-spin" />{:else}<Play class="mr-2 size-4" />{/if}
-                        Open shift
-                    </Button>
-                </form>
-            {/if}
-        </section>
-
-        <section class="space-y-3" aria-labelledby="open-shifts-heading">
-            <div class="flex items-center justify-between">
-                <div>
-                    <h2 id="open-shifts-heading" class="font-semibold">Open shifts</h2>
-                    <p class="text-sm text-muted-foreground">Each drawer counts only the sales its own cashier rings up.</p>
-                </div>
-                <Badge variant="outline">{openShifts.length} open</Badge>
-            </div>
-
-            {#if !loading && openShifts.length === 0}
+            {:else if openShifts.length === 0}
                 <div class="rounded-2xl border border-dashed bg-background p-8 text-center">
                     <LockKeyhole class="mx-auto mb-2 size-7 text-muted-foreground" />
-                    <p class="font-medium">No open shift</p>
-                    <p class="mt-1 text-sm text-muted-foreground">The POS cannot complete a sale until a shift is opened.</p>
+                    <p class="font-medium">No drawer is open</p>
+                    <p class="mt-1 text-sm text-muted-foreground">The POS can't complete a sale until a shift is opened.</p>
+                    {#if canOpen && availableTerminals.length}
+                        <Button class="mt-4" onclick={openDialogFresh}><Play class="size-4" /> Open a shift</Button>
+                    {/if}
                 </div>
             {:else}
                 <div class="grid gap-4 lg:grid-cols-2">
                     {#each openShifts as shift (shift.id)}
                         {@const terminal = terminalFor(shift.terminal_id)}
-                        <article class="rounded-2xl border bg-background p-5 shadow-sm">
-                            <div class="flex items-start gap-3">
-                                <div class="flex size-10 items-center justify-center rounded-lg bg-green-500/10 text-green-700"><Monitor class="size-5" /></div>
+                        {@const drawer = shift.drawer_now}
+                        {@const variance = liveVariance(shift)}
+                        <article class="flex min-w-0 flex-col rounded-2xl border bg-background shadow-sm" aria-labelledby="shift-{shift.id}-title">
+                            <div class="flex items-start gap-3 border-b p-4">
+                                <div class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-green-500/10 text-green-700"><Monitor class="size-5" /></div>
                                 <div class="min-w-0 flex-1">
                                     <div class="flex flex-wrap items-center gap-2">
-                                        <h3 class="font-semibold">{terminal?.name ?? `Terminal ${shift.terminal_id}`}</h3>
+                                        <h3 id="shift-{shift.id}-title" class="font-semibold">{terminal?.name ?? `Terminal ${shift.terminal_id}`}</h3>
                                         <Badge class="bg-green-600 text-white">Open</Badge>
                                     </div>
-                                    <p class="text-xs text-muted-foreground">{terminal?.code}{shift.branch_name ? ` · ${shift.branch_name}` : ""} · Business date {shift.business_date}</p>
+                                    <p class="truncate text-xs text-muted-foreground">
+                                        {shift.cashier_name ?? `#${shift.cashier_membership_id}`} · since {formatDateTime(shift.opened_at)}{shift.branch_name ? ` · ${shift.branch_name}` : ""}
+                                    </p>
                                 </div>
+                                <Button variant="outline" size="sm" class="h-9 shrink-0" href="/pos" aria-label="Go to POS"><ShoppingCart class="size-4" /><span class="hidden sm:inline">POS</span></Button>
                             </div>
-                            <dl class="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-muted/40 p-3 text-sm">
-                                <div><dt class="text-xs text-muted-foreground">Opened</dt><dd class="font-medium">{formatDateTime(shift.opened_at)}</dd></div>
-                                <div><dt class="text-xs text-muted-foreground">Opening cash</dt><dd class="font-medium">{money(shift.opening_cash)}</dd></div>
-                                <div><dt class="text-xs text-muted-foreground">Cashier</dt><dd class="font-medium break-words">{shift.cashier_name ?? `#${shift.cashier_membership_id}`}</dd></div>
-                                <div><dt class="text-xs text-muted-foreground">Opened by</dt><dd class="font-medium break-words">{shift.opened_by_name ?? `#${shift.opened_by_membership_id}`}</dd></div>
-                                {#if shift.drawer_payouts > 0}
-                                    <div class="col-span-2"><dt class="text-xs text-muted-foreground">Paid out of this drawer</dt><dd class="font-medium">−{money(shift.drawer_payouts)} <span class="text-xs font-normal text-muted-foreground">· expenses, refunds and pay, taken off expected cash at close</span></dd></div>
-                                {/if}
-                            </dl>
-                            {#if shift.notes}<p class="mt-3 text-sm text-muted-foreground">{shift.notes}</p>{/if}
 
-                            {#if canClose}
-                                <div class="mt-4 grid gap-3 sm:grid-cols-2">
-                                    <div class="space-y-2">
-                                        <Label for={`counted-cash-${shift.id}`}>Counted cash</Label>
-                                        <Input id={`counted-cash-${shift.id}`} type="number" min="0" step="0.01" value={countedCash[shift.id] ?? ""} oninput={(event) => countedCash[shift.id] = event.currentTarget.value} />
-                                    </div>
-                                    <div class="space-y-2">
-                                        <Label for={`close-notes-${shift.id}`}>Manager notes <span class="font-normal text-muted-foreground">(optional)</span></Label>
-                                        <Input id={`close-notes-${shift.id}`} value={closeNotes[shift.id] ?? ""} oninput={(event) => closeNotes[shift.id] = event.currentTarget.value} />
-                                    </div>
-                                </div>
-                                <Button class="mt-3 w-full" variant="outline" onclick={() => closeShift(shift)} disabled={closingShiftId !== null || !countedCash[shift.id]} aria-busy={closingShiftId === shift.id}>
-                                    {#if closingShiftId === shift.id}<Loader2 class="mr-2 size-4 animate-spin" />{/if}
-                                    Close with manager approval
-                                </Button>
+                            {#if drawer}
+                                <dl class="space-y-1.5 p-4 text-sm" aria-label="Cash that should be in the drawer">
+                                    <div class="flex justify-between"><dt class="text-muted-foreground">Opening cash</dt><dd class="tabular-nums">{peso(drawer.opening_cash)}</dd></div>
+                                    <div class="flex justify-between"><dt class="text-muted-foreground">Cash sales</dt><dd class="tabular-nums">+ {peso(drawer.cash_sales)}</dd></div>
+                                    {#each [["Expenses paid from drawer", drawer.expenses], ["Cash advances (vale)", drawer.cash_advances], ["Salaries paid", drawer.salaries], ["Refunds", drawer.refunds]] as [label, amount]}
+                                        {#if Number(amount) > 0}
+                                            <div class="flex justify-between"><dt class="text-muted-foreground">{label}</dt><dd class="tabular-nums">− {peso(Number(amount))}</dd></div>
+                                        {/if}
+                                    {/each}
+                                    <div class="flex justify-between border-t pt-2 text-base font-semibold"><dt>Should be in the drawer</dt><dd class="tabular-nums">{peso(drawer.expected_cash)}</dd></div>
+                                </dl>
                             {:else}
-                                <p class="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-800">A manager or owner must verify the counted cash and close this shift.</p>
+                                <dl class="grid grid-cols-2 gap-3 p-4 text-sm">
+                                    <div><dt class="text-xs text-muted-foreground">Opening cash</dt><dd class="font-medium">{money(shift.opening_cash)}</dd></div>
+                                    <div><dt class="text-xs text-muted-foreground">Business date</dt><dd class="font-medium">{shift.business_date}</dd></div>
+                                </dl>
                             {/if}
+                            {#if shift.notes}<p class="px-4 pb-3 text-sm text-muted-foreground">{shift.notes}</p>{/if}
+
+                            <div class="mt-auto border-t bg-muted/30 p-4">
+                                {#if canClose}
+                                    <form class="space-y-3" onsubmit={(event) => { event.preventDefault(); void closeShift(shift); }}>
+                                        <div class="grid gap-3 sm:grid-cols-2">
+                                            <div class="space-y-1.5">
+                                                <Label for={`counted-cash-${shift.id}`}>Counted cash</Label>
+                                                <Input id={`counted-cash-${shift.id}`} type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00"
+                                                    value={countedCash[shift.id] ?? ""} oninput={(event) => countedCash[shift.id] = event.currentTarget.value}
+                                                    aria-describedby={`variance-${shift.id}`} />
+                                            </div>
+                                            <div class="space-y-1.5">
+                                                <Label for={`close-notes-${shift.id}`}>Notes <span class="font-normal text-muted-foreground">(optional)</span></Label>
+                                                <Input id={`close-notes-${shift.id}`} value={closeNotes[shift.id] ?? ""} oninput={(event) => closeNotes[shift.id] = event.currentTarget.value} />
+                                            </div>
+                                        </div>
+                                        <div class="flex flex-wrap items-center gap-3">
+                                            <p id={`variance-${shift.id}`} class="flex-1 text-sm font-medium {varianceTone(variance)}" aria-live="polite">
+                                                {#if variance !== null}{varianceLabel(variance)}{:else if drawer}Count the drawer, then enter the total.{/if}
+                                            </p>
+                                            <Button type="submit" class="h-10" disabled={closingShiftId !== null || !countedCash[shift.id]} aria-busy={closingShiftId === shift.id}>
+                                                {#if closingShiftId === shift.id}<Loader2 class="size-4 animate-spin" />{/if}
+                                                Close shift
+                                            </Button>
+                                        </div>
+                                    </form>
+                                {:else}
+                                    <p class="text-sm text-muted-foreground">A manager or owner counts this drawer and closes the shift.</p>
+                                {/if}
+                            </div>
                         </article>
                     {/each}
                 </div>
@@ -334,26 +376,86 @@
         </section>
 
         <section class="rounded-2xl border bg-background shadow-sm" aria-labelledby="recent-shifts-heading">
-            <div class="flex items-center gap-3 border-b px-5 py-4">
-                <Store class="size-4 text-primary" />
-                <div class="flex-1"><h2 id="recent-shifts-heading" class="font-semibold">Recent closed shifts</h2><p class="text-xs text-muted-foreground">The latest 20 closed shifts you can see.</p></div>
+            <div class="border-b px-4 py-3 md:px-5">
+                <h2 id="recent-shifts-heading" class="font-semibold">Closed shifts</h2>
+                <p class="text-xs text-muted-foreground">The latest 20 you can see.</p>
             </div>
-            {#if closedShifts.length === 0}
+            {#if !loading && closedShifts.length === 0}
                 <p class="p-6 text-center text-sm text-muted-foreground">No closed shifts yet.</p>
             {:else}
-                <div class="divide-y">
+                <div class="hidden grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(0,0.8fr))_minmax(0,1fr)] gap-4 border-b px-5 py-2 text-xs text-muted-foreground md:grid">
+                    <span>Shift</span><span class="text-right">Expected</span><span class="text-right">Counted</span><span class="text-right">Over / short</span><span>Closed by</span>
+                </div>
+                <ul class="divide-y">
                     {#each closedShifts as shift (shift.id)}
                         {@const terminal = terminalFor(shift.terminal_id)}
-                        <article class="grid gap-3 px-5 py-4 text-sm sm:grid-cols-[minmax(0,1.4fr)_repeat(4,minmax(0,0.7fr))] sm:items-center">
-                            <div><p class="font-medium">{terminal?.name ?? `Terminal ${shift.terminal_id}`}</p><p class="text-xs text-muted-foreground">Closed {formatDateTime(shift.closed_at)}</p></div>
-                            <div><p class="text-xs text-muted-foreground">Expected</p><p class="font-medium">{money(shift.expected_cash)}</p>{#if shift.drawer_payouts > 0}<p class="text-xs text-muted-foreground">after {money(shift.drawer_payouts)} payouts</p>{/if}</div>
-                            <div><p class="text-xs text-muted-foreground">Counted</p><p class="font-medium">{money(shift.counted_cash)}</p></div>
-                            <div><p class="text-xs text-muted-foreground">Variance</p><p class="font-medium {Number(shift.cash_variance) < 0 ? 'text-destructive' : ''}">{money(shift.cash_variance)}</p>{#if shift.reconciliation?.adjustment_count}<p class="text-xs text-muted-foreground">{money(shift.reconciliation.reconciled_cash_variance)} after {shift.reconciliation.adjustment_count} later {shift.reconciliation.adjustment_count === 1 ? "change" : "changes"}</p>{/if}</div>
-                            <div><p class="text-xs text-muted-foreground">Approved by</p><p class="font-medium break-words">{shift.closed_by_name ?? (shift.closed_by_membership_id ? `#${shift.closed_by_membership_id}` : "—")}</p></div>
-                        </article>
+                        {@const later = shift.reconciliation?.adjustment_count ?? 0}
+                        <li class="grid grid-cols-2 gap-x-4 gap-y-1 px-4 py-3 text-sm md:grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(0,0.8fr))_minmax(0,1fr)] md:items-center md:px-5">
+                            <div class="col-span-2 md:col-span-1">
+                                <p class="font-medium">{formatDateTime(shift.closed_at)}</p>
+                                <p class="truncate text-xs text-muted-foreground">{terminal?.name ?? `Terminal ${shift.terminal_id}`} · {shift.cashier_name ?? `#${shift.cashier_membership_id}`}</p>
+                            </div>
+                            <p class="md:text-right"><span class="mr-1 text-xs text-muted-foreground md:hidden">Expected</span><span class="tabular-nums">{money(shift.expected_cash)}</span></p>
+                            <p class="text-right"><span class="mr-1 text-xs text-muted-foreground md:hidden">Counted</span><span class="tabular-nums">{money(shift.counted_cash)}</span></p>
+                            <div class="md:text-right">
+                                <p class="font-medium tabular-nums {varianceTone(shift.cash_variance)}">{varianceLabel(shift.cash_variance)}</p>
+                                {#if later}
+                                    <p class="text-xs text-muted-foreground">{varianceLabel(shift.reconciliation?.reconciled_cash_variance ?? null)} after {later} later {later === 1 ? "change" : "changes"}</p>
+                                {/if}
+                            </div>
+                            <p class="truncate text-right text-xs text-muted-foreground md:text-left md:text-sm md:text-foreground">
+                                {shift.closed_by_name ?? (shift.closed_by_membership_id ? `#${shift.closed_by_membership_id}` : "—")}
+                            </p>
+                        </li>
                     {/each}
-                </div>
+                </ul>
             {/if}
         </section>
     </main>
 </div>
+
+<Dialog.Root bind:open={openDialog}>
+    <Dialog.Content class="sm:max-w-md">
+        <Dialog.Header>
+            <Dialog.Title>Open a shift</Dialog.Title>
+            <Dialog.Description>Count the cash in the drawer before the first sale.</Dialog.Description>
+        </Dialog.Header>
+        <form class="space-y-4" onsubmit={(event) => { event.preventDefault(); void openShift(); }}>
+            <div class="space-y-1.5">
+                <Label for="shift-terminal">Terminal</Label>
+                <Select.Root type="single" bind:value={selectedTerminalId}>
+                    <Select.Trigger id="shift-terminal" class="h-10 w-full">
+                        <span data-slot="select-value">
+                            {#if selectedTerminalId}
+                                {@const selected = terminals.find((terminal) => String(terminal.id) === selectedTerminalId)}
+                                {selected?.name} ({selected?.code})
+                            {:else}
+                                No free terminal
+                            {/if}
+                        </span>
+                    </Select.Trigger>
+                    <Select.Content>
+                        {#each availableTerminals as terminal (terminal.id)}
+                            <Select.Item value={String(terminal.id)}>{terminal.name} ({terminal.code})</Select.Item>
+                        {/each}
+                    </Select.Content>
+                </Select.Root>
+            </div>
+            <div class="space-y-1.5">
+                <Label for="opening-cash">Opening cash</Label>
+                <Input id="opening-cash" type="number" inputmode="decimal" min="0" step="0.01" bind:value={openingCash} />
+            </div>
+            <div class="space-y-1.5">
+                <Label for="opening-notes">Notes <span class="font-normal text-muted-foreground">(optional)</span></Label>
+                <Input id="opening-notes" bind:value={openingNotes} placeholder="Drawer count verified" />
+            </div>
+            <Dialog.Footer>
+                <Button type="button" variant="outline" onclick={() => (openDialog = false)}>Cancel</Button>
+                <Button type="submit" disabled={saving || !selectedTerminalId} aria-busy={saving}>
+                    {#if saving}<Loader2 class="size-4 animate-spin" />{/if}
+                    Open shift
+                </Button>
+            </Dialog.Footer>
+        </form>
+    </Dialog.Content>
+</Dialog.Root>

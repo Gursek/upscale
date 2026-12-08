@@ -12,8 +12,8 @@
     import * as Dialog from "$lib/components/ui/dialog";
     import { subscribeQueuedRequests } from "$lib/offline-queue";
     import {
-        AlertTriangle, Beef, Carrot, Check, CloudCheck, CloudOff, CloudUpload, FileBarChart, Fish,
-        Loader2, Package, PhilippinePeso, ReceiptText, RefreshCw, ShoppingBag,
+        AlertTriangle, Beef, Carrot, Check, CircleCheck, Clock3, CloudOff, CloudUpload, FileBarChart, Fish,
+        Loader2, Package, PackageX, ReceiptText, RefreshCw, ShoppingBag,
         ShoppingCart, Truck, Wifi
     } from "lucide-svelte";
 
@@ -36,6 +36,90 @@
     let chartRange = $state<"hours" | "days" | "months">("days");
     let user = $derived($auth);
     let lateSaleCount = $state(0);
+    // Shifts still open from an earlier business day: someone forgot to close them.
+    let leftOpenShifts = $state<any[]>([]);
+
+    type Attention = {
+        key: string;
+        tone: "red" | "amber";
+        icon: typeof AlertTriangle;
+        title: string;
+        detail: string;
+        action?: { label: string; href: string };
+    };
+
+    const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+    function productNames(status: "low" | "out") {
+        const names = (dashboard?.low_stock_products ?? [])
+            .filter((product: any) => product.status === status)
+            .map((product: any) => product.name);
+        const total = status === "out" ? dashboard?.out_of_stock_count ?? 0 : dashboard?.low_stock_count ?? 0;
+        const shown = names.slice(0, 3).join(", ");
+        return total > 3 ? `${shown} and ${total - 3} more` : shown;
+    }
+
+    function shortDate(iso: string) {
+        return new Date(`${iso}T00:00:00`).toLocaleDateString("en-PH", { month: "short", day: "numeric" });
+    }
+
+    let attention = $derived.by((): Attention[] => {
+        if (!dashboard) return [];
+        const items: Attention[] = [];
+        const canStock = can(user, "inventory");
+        if (lateSaleCount > 0) {
+            items.push({
+                key: "late", tone: "red", icon: CloudOff,
+                title: `${plural(lateSaleCount, "offline sale needs", "offline sales need")} a manager`,
+                detail: "Record or discard them so the day's sales are complete.",
+                action: { label: "Review", href: "/shifts" },
+            });
+        }
+        if (needsManager > 0) {
+            items.push({
+                key: "device-manager", tone: "red", icon: CloudOff,
+                title: `${plural(needsManager, "sale on this device needs", "sales on this device need")} a manager`,
+                detail: "They couldn't be sent on their own.",
+                action: { label: "Open", href: "/offline" },
+            });
+        }
+        if (waitingToSync > 0) {
+            items.push({
+                key: "device-sync", tone: "amber", icon: CloudUpload,
+                title: `${plural(waitingToSync, "sale on this device is", "sales on this device are")} waiting to sync`,
+                detail: online ? "They're sending now." : "They'll send when the internet is back.",
+                action: { label: "View", href: "/offline" },
+            });
+        }
+        if (dashboard.out_of_stock_count > 0) {
+            items.push({
+                key: "out", tone: "red", icon: PackageX,
+                title: `${plural(dashboard.out_of_stock_count, "product is", "products are")} out of stock`,
+                detail: productNames("out"),
+                action: { label: canStock ? "Restock" : "View", href: "/inventory?stock=out" },
+            });
+        }
+        if (dashboard.low_stock_count > 0) {
+            items.push({
+                key: "low", tone: "amber", icon: AlertTriangle,
+                title: `${plural(dashboard.low_stock_count, "product is", "products are")} running low`,
+                detail: productNames("low"),
+                action: { label: canStock ? "Restock" : "View", href: "/inventory?stock=low" },
+            });
+        }
+        if (leftOpenShifts.length > 0) {
+            const oldest = leftOpenShifts[leftOpenShifts.length - 1];
+            items.push({
+                key: "shifts", tone: "amber", icon: Clock3,
+                title: leftOpenShifts.length === 1
+                    ? `${oldest.cashier_name ?? "A cashier"}'s shift from ${shortDate(oldest.business_date)} is still open`
+                    : `${leftOpenShifts.length} shifts from earlier days are still open`,
+                detail: "Close it with a cash count so the drawer adds up.",
+                action: { label: "Go to shifts", href: "/shifts" },
+            });
+        }
+        return items;
+    });
     let maxDailySales = $derived(
         Math.max(1, ...(dashboard?.sales_series ?? []).map((point: any) => point.total))
     );
@@ -102,6 +186,12 @@
             onboardingOpen = !currentUser.onboarding_completed;
             tutorialOpen = currentUser.onboarding_completed && localStorage.getItem("upscale_dashboard_tutorial_seen") !== "true";
             dashboard = await apiJson<any>(`/dashboard/?range=${chartRange}`);
+            if (can(currentUser, "shifts")) {
+                const today = dashboard.business_date;
+                apiJson<any[]>("/cashier-shifts/?status=open")
+                    .then((rows) => leftOpenShifts = today ? rows.filter((shift) => shift.business_date < today) : [])
+                    .catch(() => leftOpenShifts = []);
+            }
             if (can(currentUser, "sales.late")) {
                 apiJson<any[]>("/late-sales/")
                     .then((rows) => lateSaleCount = rows.length)
@@ -206,136 +296,112 @@
             </div>
         {:else if dashboard}
             {#if can(user, "compliance", "reports")}<IntegrityStatus />{/if}
-            {#if lateSaleCount > 0}
-                <button class="w-full rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left text-sm text-amber-900 hover:bg-amber-500/15" onclick={() => goto("/shifts")}>
-                    <span class="font-medium">{lateSaleCount} offline {lateSaleCount === 1 ? "sale needs" : "sales need"} a manager.</span>
-                    Open Cashier Shifts to record or discard {lateSaleCount === 1 ? "it" : "them"} →
-                </button>
-            {/if}
-            <section data-tour="dashboard-summary" class="grid grid-cols-2 lg:grid-cols-4 gap-3" aria-label="Today's summary">
-                <div class="bg-background rounded-xl border p-4">
-                    <PhilippinePeso class="size-5 text-primary mb-3" />
+
+            <section data-tour="dashboard-summary" class="grid grid-cols-2 gap-3" aria-label="Today's summary">
+                <div class="rounded-xl border bg-background px-4 py-3">
                     <p class="text-xs text-muted-foreground">Today's sales</p>
-                    <p class="text-xl font-semibold mt-1">{formatCurrency(dashboard.today_sales)}</p>
+                    <p class="mt-0.5 text-xl font-semibold tabular-nums">{formatCurrency(dashboard.today_sales)}</p>
                 </div>
-                <div class="bg-background rounded-xl border p-4">
-                    <ReceiptText class="size-5 text-primary mb-3" />
-                    <p class="text-xs text-muted-foreground">Transactions</p>
-                    <p class="text-xl font-semibold mt-1">{dashboard.transaction_count}</p>
+                <div class="rounded-xl border bg-background px-4 py-3">
+                    <p class="text-xs text-muted-foreground">Transactions today</p>
+                    <p class="mt-0.5 text-xl font-semibold tabular-nums">{dashboard.transaction_count}</p>
                 </div>
-                <div class="bg-background rounded-xl border p-4">
-                    <AlertTriangle class="size-5 text-amber-600 mb-3" />
-                    <p class="text-xs text-muted-foreground">Low stock alerts</p>
-                    <p class="text-xl font-semibold mt-1">{dashboard.low_stock_count}</p>
-                </div>
-                <button
-                    class="bg-background rounded-xl border p-4 text-left hover:border-primary/40"
-                    onclick={() => goto("/offline")}
-                    aria-label="Offline sales on this device"
-                >
-                    {#if needsManager > 0}
-                        <CloudOff class="size-5 text-destructive mb-3" />
-                    {:else if waitingToSync > 0}
-                        <CloudUpload class="size-5 text-amber-600 mb-3" />
-                    {:else}
-                        <CloudCheck class="size-5 text-green-700 mb-3" />
-                    {/if}
-                    <p class="text-xs text-muted-foreground">Offline sales on this device</p>
-                    <p class="text-xl font-semibold mt-1">
-                        {#if needsManager > 0}
-                            {needsManager} need a manager
-                        {:else if waitingToSync > 0}
-                            {waitingToSync} waiting to sync
-                        {:else}
-                            All synced
-                        {/if}
-                    </p>
-                </button>
             </section>
 
-            <nav class="grid grid-cols-2 md:grid-cols-5 gap-3" aria-label="Quick access">
-                <Button data-tour="open-pos" variant="outline" class="h-16 gap-2 hover:bg-primary! hover:text-primary-foreground! active:translate-y-0" onclick={() => goto("/pos")}><ShoppingCart class="size-5" /> Open POS</Button>
-                <Button data-tour="inventory" variant="outline" class="h-16 gap-2 hover:bg-primary! hover:text-primary-foreground! active:translate-y-0" onclick={() => goto("/inventory")}><Package class="size-5" /> Inventory</Button>
-                <Button variant="outline" class="h-16 gap-2 hover:bg-primary! hover:text-primary-foreground! active:translate-y-0" onclick={() => goto("/invoices")}><ReceiptText class="size-5" /> Invoices</Button>
-                <Button variant="outline" class="h-16 gap-2 hover:bg-primary! hover:text-primary-foreground! active:translate-y-0" onclick={() => goto("/suppliers")}><Truck class="size-5" /> Suppliers</Button>
-                <Button data-tour="reports" variant="outline" class="h-16 gap-2 hover:bg-primary! hover:text-primary-foreground! active:translate-y-0" onclick={() => goto("/reports")}><FileBarChart class="size-5" /> Reports</Button>
+            <section class="overflow-hidden rounded-xl border bg-background" aria-labelledby="attention-heading">
+                <div class="flex items-center justify-between border-b px-4 py-3">
+                    <h2 id="attention-heading" class="text-sm font-semibold">Needs attention</h2>
+                    {#if attention.length > 0}<span class="text-xs text-muted-foreground">{attention.length} {attention.length === 1 ? "item" : "items"}</span>{/if}
+                </div>
+                {#if attention.length === 0}
+                    <div class="flex items-center gap-3 px-4 py-4 text-sm">
+                        <CircleCheck class="size-5 shrink-0 text-green-700" />
+                        <p><span class="font-medium">All clear.</span> <span class="text-muted-foreground">Stock, shifts and offline sales are all in order.</span></p>
+                    </div>
+                {:else}
+                    <ul class="divide-y">
+                        {#each attention as item (item.key)}
+                            {@const Icon = item.icon}
+                            <li class="flex items-center gap-3 px-4 py-3">
+                                <span class="flex size-9 shrink-0 items-center justify-center rounded-full {item.tone === 'red' ? 'bg-destructive/10 text-destructive' : 'bg-amber-500/15 text-amber-700'}">
+                                    <Icon class="size-4" />
+                                </span>
+                                <div class="min-w-0 flex-1">
+                                    <p class="text-sm font-medium [overflow-wrap:anywhere]">{item.title}</p>
+                                    <p class="line-clamp-2 text-xs text-muted-foreground">{item.detail}</p>
+                                </div>
+                                {#if item.action}
+                                    <Button variant="outline" size="sm" class="h-9 shrink-0" href={item.action.href}>{item.action.label}</Button>
+                                {/if}
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+            </section>
+
+            <nav class="-mx-4 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none] md:mx-0 md:px-0" aria-label="Quick access">
+                <Button data-tour="open-pos" class="h-10 shrink-0 gap-2" href="/pos"><ShoppingCart class="size-4" /> Open POS</Button>
+                <Button data-tour="inventory" variant="outline" class="h-10 shrink-0 gap-2" href="/inventory"><Package class="size-4" /> Inventory</Button>
+                <Button variant="outline" class="h-10 shrink-0 gap-2" href="/invoices"><ReceiptText class="size-4" /> Sales history</Button>
+                <Button variant="outline" class="h-10 shrink-0 gap-2" href="/suppliers"><Truck class="size-4" /> Suppliers</Button>
+                <Button data-tour="reports" variant="outline" class="h-10 shrink-0 gap-2" href="/reports"><FileBarChart class="size-4" /> Reports</Button>
             </nav>
 
-            <div class="grid lg:grid-cols-2 gap-4">
-                <section class="bg-background rounded-xl border p-4">
-                    <div class="flex items-center justify-between gap-2 mb-4">
-                        <h2 class="font-semibold text-sm">Sales history</h2>
+            <div class="grid gap-4 lg:grid-cols-2">
+                <section class="rounded-xl border bg-background p-4">
+                    <div class="mb-4 flex items-center justify-between gap-2">
+                        <h2 class="text-sm font-semibold">Sales</h2>
                         <div class="flex gap-1">
                             <Button variant={chartRange === "hours" ? "default" : "outline"} size="sm" onclick={() => changeChartRange("hours")}>Hours</Button>
                             <Button variant={chartRange === "days" ? "default" : "outline"} size="sm" onclick={() => changeChartRange("days")}>Days</Button>
                             <Button variant={chartRange === "months" ? "default" : "outline"} size="sm" onclick={() => changeChartRange("months")}>Months</Button>
                         </div>
                     </div>
-                    <div class="h-44 relative" aria-label="Daily sales chart" aria-busy={chartLoading}>
+                    <div class="relative h-44" aria-label="Sales chart" aria-busy={chartLoading}>
                         {#if chartLoading}
-                            <div class="absolute inset-0 flex items-center justify-center bg-background/70 z-10 rounded-lg">
+                            <div class="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-background/70">
                                 <Loader2 class="size-5 animate-spin text-primary" />
                             </div>
                         {/if}
-                        <div class="h-full flex items-end gap-2 transition-opacity {chartLoading ? 'opacity-40' : 'opacity-100'}">
+                        <div class="flex h-full items-end gap-2 transition-opacity {chartLoading ? 'opacity-40' : 'opacity-100'}">
                             {#each dashboard.sales_series as point}
-                                <div class="flex-1 h-full flex flex-col justify-end items-center gap-1">
+                                <div class="flex h-full flex-1 flex-col items-center justify-end gap-1">
                                     <span class="text-[10px] text-muted-foreground {point.total > 0 ? '' : 'invisible'}">{formatCurrency(point.total)}</span>
                                     <div
-                                        class="w-full bg-primary rounded-t-lg min-h-1"
+                                        class="min-h-1 w-full rounded-t-lg bg-primary"
                                         style="height: {Math.max(3, (point.total / maxDailySales) * 85)}%"
                                         title="{point.label}: {formatCurrency(point.total)}"
                                     ></div>
-                                    <span class="text-[10px] text-muted-foreground text-center">{point.label}</span>
+                                    <span class="text-center text-[10px] text-muted-foreground">{point.label}</span>
                                 </div>
                             {/each}
                         </div>
                     </div>
                 </section>
 
-                <section class="bg-background rounded-xl border p-4">
-                    <div class="flex items-center justify-between mb-3">
-                        <h2 class="font-semibold text-sm">Low stock</h2>
-                        <Button variant="ghost" size="sm" onclick={() => goto("/inventory")}>View inventory</Button>
+                <section class="rounded-xl border bg-background p-4">
+                    <div class="mb-2 flex items-center justify-between">
+                        <h2 class="text-sm font-semibold">Recent sales</h2>
+                        <Button variant="ghost" size="sm" href="/invoices">View all</Button>
                     </div>
-                    {#if dashboard.low_stock_products.length === 0}
-                        <p class="text-sm text-muted-foreground py-8 text-center">No low stock products.</p>
+                    {#if dashboard.recent_transactions.length === 0}
+                        <p class="py-8 text-center text-sm text-muted-foreground">No sales yet.</p>
                     {:else}
                         <ul class="divide-y">
-                            {#each dashboard.low_stock_products as product}
-                                <li class="py-2 flex justify-between gap-3 text-sm">
-                                    <span class="font-medium">{product.name}</span>
-                                    <span class="text-destructive">{product.stock_quantity} {product.unit} left</span>
+                            {#each dashboard.recent_transactions.slice(0, 6) as transaction}
+                                <li class="flex items-center gap-3 py-2.5">
+                                    <div class="min-w-0 flex-1">
+                                        <p class="font-mono text-sm {transaction.status === 'voided' ? 'text-muted-foreground line-through' : ''}">{invoiceNumber(transaction)}</p>
+                                        <p class="text-xs text-muted-foreground">{dateTime(transaction.date_time)}</p>
+                                    </div>
+                                    {#if transaction.status === "voided"}<span class="text-xs text-destructive">Voided</span>{/if}
+                                    <span class="text-sm font-semibold tabular-nums {transaction.status === 'voided' ? 'text-muted-foreground line-through' : ''}">{formatCurrency(transaction.total_amount)}</span>
                                 </li>
                             {/each}
                         </ul>
                     {/if}
                 </section>
             </div>
-
-            <section class="bg-background rounded-xl border p-4">
-                <div class="flex items-center justify-between mb-3">
-                    <h2 class="font-semibold text-sm">Recent transactions</h2>
-                    <Button variant="ghost" size="sm" onclick={() => goto("/invoices")}>View all</Button>
-                </div>
-                {#if dashboard.recent_transactions.length === 0}
-                    <p class="text-sm text-muted-foreground py-8 text-center">No transactions yet.</p>
-                {:else}
-                    <ul class="divide-y">
-                        {#each dashboard.recent_transactions as transaction}
-                            <li class="py-3 flex items-center gap-3">
-                                <ReceiptText class="size-4 text-muted-foreground" />
-                                <div class="flex-1">
-                                    <p class="font-mono text-sm">{invoiceNumber(transaction)}</p>
-                                    <p class="text-xs text-muted-foreground">{dateTime(transaction.date_time)}</p>
-                                </div>
-                                <span class="text-xs capitalize {transaction.status === 'voided' ? 'text-destructive' : 'text-green-700'}">{transaction.status}</span>
-                                <span class="font-semibold text-sm">{formatCurrency(transaction.total_amount)}</span>
-                            </li>
-                        {/each}
-                    </ul>
-                {/if}
-            </section>
         {/if}
     </main>
 </div>

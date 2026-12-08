@@ -211,6 +211,9 @@
     onMount(async () => {
         const token = localStorage.getItem("access_token");
         if (!token) { goto("/login"); return; }
+        // Links such as the Dashboard's "Restock" land on a filtered list.
+        const stock = new URLSearchParams(location.search).get("stock");
+        if (stock && ["attention", "low", "out", "in"].includes(stock)) stockFilter = stock;
         await loadProducts();
     });
 

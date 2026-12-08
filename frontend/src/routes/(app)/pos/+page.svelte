@@ -139,9 +139,44 @@
         });
     });
 
+    let categoryCounts = $derived.by(() => {
+        const counts: Record<string, number> = { all: products.length };
+        for (const product of products) counts[product.category] = (counts[product.category] ?? 0) + 1;
+        return counts;
+    });
+    let searchInput = $state<HTMLInputElement | null>(null);
+
+    /** Enter in the search box: a scanner types the SKU and presses Enter. */
+    function searchEnter() {
+        const query = searchTerm.trim().toLowerCase();
+        if (!query) return;
+        const bySku = products.filter((product) => product.sku && String(product.sku).trim().toLowerCase() === query);
+        const match = bySku.length === 1 ? bySku[0] : filteredProducts.length === 1 ? filteredProducts[0] : null;
+        if (!match) {
+            error = bySku.length > 1
+                ? `More than one product has SKU ${searchTerm.trim()}`
+                : `No product with SKU ${searchTerm.trim()}`;
+            setTimeout(() => error = "", 3000);
+            return;
+        }
+        searchTerm = "";
+        void selectProduct(match);
+    }
+
+    function focusSearchShortcut(event: KeyboardEvent) {
+        if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest("input, textarea, select, [contenteditable='true'], [role='dialog']")) return;
+        event.preventDefault();
+        searchInput?.focus();
+    }
+
     let cartItems = $derived($cartSummary.items);
     let total = $derived($cartSummary.total);
-    let itemCount = $derived($cartSummary.count);
+    // Pieces for fixed-price items, one per weighed line (kilos aren't items).
+    let itemCount = $derived(
+        cartItems.reduce((sum, item) => sum + (item.pricing_type === "fixed" ? item.quantity : 1), 0)
+    );
     const discountLabels: Record<string, string> = {
         senior_citizen: "Senior Citizen · 20%",
         pwd: "PWD · 20%",
@@ -178,6 +213,14 @@
         discountType ? Number(estimateDeduction(discountType).toFixed(2)) : 0
     );
     let payableTotal = $derived(Math.max(0, total - estimatedTotalDeduction));
+    // VAT inside the prices, shown before a discount changes the split (the server has the final word).
+    let vatIncluded = $derived.by(() => {
+        if (user?.vat_status !== "vat" || discountType) return 0;
+        return cartItems.reduce((sum, item) => {
+            const product = products.find((candidate) => candidate.id === item.product_id);
+            return product?.tax_classification === "standard" ? sum + (item.line_total - item.line_total / 1.12) : sum;
+        }, 0);
+    });
     let changeAmount = $derived(Math.max(0, (Number(cashTendered) || 0) - payableTotal));
     let quickCashAmounts = $derived.by(() => {
         const due = Math.ceil(payableTotal);
@@ -736,6 +779,125 @@
 </script>
 
 <svelte:head><title>POS · UpScale POS</title></svelte:head>
+<svelte:window onkeydown={focusSearchShortcut} />
+
+{#snippet cartLine(item: (typeof cartItems)[number])}
+    <div class="flex items-start gap-2">
+        <span class="text-base leading-5 shrink-0" aria-hidden="true">{categoryEmoji[item.category] ?? "📦"}</span>
+        <div class="min-w-0 flex-1">
+            <p class="truncate text-sm font-medium leading-5">{item.name}</p>
+            <p class="text-xs text-muted-foreground">
+                {item.pricing_type === "fixed" ? peso(item.unit_cost) + " each" : `${item.quantity} ${item.unit} × ${peso(item.unit_cost)}`}
+            </p>
+            {#if discountType && !isDiscountEligible(item.product_id)}
+                <p class="text-[11px] text-amber-700">No statutory discount</p>
+            {/if}
+        </div>
+        <span class="shrink-0 text-sm font-semibold tabular-nums">{peso(item.line_total)}</span>
+    </div>
+    <div class="mt-2 flex items-center justify-end gap-1.5">
+        {#if item.pricing_type === "fixed"}
+            <Button
+                variant="outline"
+                size="icon"
+                class="size-10"
+                onclick={() => cart.setQuantity(item.product_id, item.quantity - 1)}
+                aria-label="Decrease {item.name} quantity"
+            ><Minus class="size-4" /></Button>
+            <Input
+                type="number"
+                min="1"
+                max={item.stock_quantity}
+                step="1"
+                value={item.quantity}
+                class="h-10 w-14 px-1 text-center text-sm font-semibold"
+                aria-label="Quantity for {item.name}"
+                onchange={(event) => {
+                    if (!setRetailQuantity(item, event.currentTarget.value)) {
+                        event.currentTarget.value = String(item.quantity);
+                    }
+                }}
+                onkeydown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                }}
+            />
+            <Button
+                variant="outline"
+                size="icon"
+                class="size-10"
+                onclick={() => cart.setQuantity(item.product_id, item.quantity + 1)}
+                disabled={item.quantity >= item.stock_quantity}
+                aria-label="Increase {item.name} quantity"
+            ><Plus class="size-4" /></Button>
+        {:else}
+            {@const weighed = products.find((candidate) => candidate.id === item.product_id)}
+            {#if weighed}
+                <Button variant="outline" size="sm" class="h-10" onclick={() => { cartOpen = false; selectProduct(weighed); }} aria-label="Change weight of {item.name}">
+                    <Scale class="size-4" /> Change weight
+                </Button>
+            {/if}
+        {/if}
+        <button
+            onclick={() => cart.removeItem(item.product_id)}
+            aria-label="Remove {item.name} from cart"
+            class="flex size-10 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive
+                focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <X class="size-4" />
+        </button>
+    </div>
+{/snippet}
+
+{#snippet cartTotals()}
+    <dl class="space-y-1 text-sm">
+        <div class="flex justify-between">
+            <dt class="text-muted-foreground">Subtotal · {itemCount} {itemCount === 1 ? "item" : "items"}</dt>
+            <dd class="tabular-nums">{peso(total)}</dd>
+        </div>
+        {#if discountType}
+            <div class="flex justify-between text-primary">
+                <dt>Discount (estimate)</dt>
+                <dd class="tabular-nums">-{peso(estimatedTotalDeduction)}</dd>
+            </div>
+        {:else if vatIncluded > 0}
+            <div class="flex justify-between text-xs text-muted-foreground">
+                <dt>VAT included</dt>
+                <dd class="tabular-nums">{peso(vatIncluded)}</dd>
+            </div>
+        {/if}
+        <div class="flex items-baseline justify-between border-t pt-1.5">
+            <dt class="font-semibold">Total</dt>
+            <dd class="text-2xl font-bold tabular-nums text-primary">{peso(payableTotal)}</dd>
+        </div>
+    </dl>
+    {#if discountType}
+        <div class="rounded-lg border border-primary/20 bg-primary/5 p-2.5 text-xs">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <p class="font-medium text-primary">{discountLabels[discountType]}</p>
+                    <p class="text-muted-foreground">{discountName} · ID: {discountIdNo}</p>
+                </div>
+                <button
+                    type="button"
+                    onclick={removeDiscount}
+                    aria-label="Remove applied discount"
+                    class="flex size-11 items-center justify-center rounded text-muted-foreground hover:bg-primary hover:text-primary-foreground"
+                >
+                    <X class="size-3.5" />
+                </button>
+            </div>
+        </div>
+    {:else}
+        <Button
+            type="button"
+            variant="outline"
+            class="h-11 w-full border-primary/40 bg-primary/5 font-semibold text-primary hover:bg-primary! hover:text-primary-foreground!"
+            onclick={openDiscountDialog}
+            disabled={cartItems.length === 0}
+        >
+            Apply Discount
+        </Button>
+    {/if}
+{/snippet}
 
 <div class="flex flex-col h-app bg-[hsl(var(--background))]">
 
@@ -854,38 +1016,57 @@
         <!-- LEFT: Product area -->
         <div class="flex flex-col flex-1 overflow-hidden">
 
-            <!-- Category tabs -->
-            <div class="bg-card border-b border-border px-2 sm:px-3 shrink-0">
-                <div class="flex gap-2 overflow-x-auto py-2 scrollbar-none snap-x" role="tablist" aria-label="Product categories">
-                    {#each categories() as cat}
-                        <button
-                            role="tab"
-                            aria-selected={activeCategory === cat}
-                            onclick={() => activeCategory = cat}
-                            class="min-h-11 snap-start px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors
-                                focus:outline-none focus-visible:ring-2 focus-visible:ring-ring shrink-0 touch-manipulation
-                                {activeCategory === cat
-                                    ? 'bg-primary text-primary-foreground'
-                                    : 'text-muted-foreground hover:text-foreground hover:bg-accent'}"
-                        >
-                            {categoryLabels[cat] ?? cat}
-                        </button>
-                    {/each}
+            <!-- Search / scan and categories -->
+            <div class="shrink-0 border-b border-border bg-card px-2 py-2 sm:px-3">
+                <div class="flex flex-col gap-2 md:flex-row md:items-center">
+                    <div class="relative w-full md:w-72 md:shrink-0">
+                        <Search class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                            bind:ref={searchInput}
+                            class="h-11 pl-9 pr-10"
+                            placeholder="Search or scan a SKU"
+                            bind:value={searchTerm}
+                            aria-label="Search products or scan a SKU"
+                            aria-keyshortcuts="/"
+                            onkeydown={(event) => {
+                                if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    searchEnter();
+                                } else if (event.key === "Escape") {
+                                    searchTerm = "";
+                                }
+                            }}
+                        />
+                        {#if searchTerm}
+                            <button
+                                type="button"
+                                class="absolute right-1 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+                                aria-label="Clear search"
+                                onclick={() => { searchTerm = ""; searchInput?.focus(); }}
+                            ><X class="size-4" /></button>
+                        {:else}
+                            <kbd class="pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 rounded border bg-muted px-1.5 text-[10px] text-muted-foreground lg:block">/</kbd>
+                        {/if}
+                    </div>
+                    <div class="flex min-w-0 gap-1.5 overflow-x-auto scrollbar-none snap-x" role="tablist" aria-label="Product categories">
+                        {#each categories() as cat}
+                            <button
+                                role="tab"
+                                aria-selected={activeCategory === cat}
+                                onclick={() => activeCategory = cat}
+                                class="inline-flex min-h-10 shrink-0 snap-start items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-medium transition-colors
+                                    touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-ring
+                                    {activeCategory === cat
+                                        ? 'border-primary bg-primary text-primary-foreground'
+                                        : 'border-border bg-background text-muted-foreground hover:text-foreground hover:bg-accent'}"
+                            >
+                                {categoryLabels[cat] ?? cat}
+                                <span class="text-xs tabular-nums {activeCategory === cat ? 'text-primary-foreground/80' : 'text-muted-foreground/80'}">{categoryCounts[cat] ?? 0}</span>
+                            </button>
+                        {/each}
+                    </div>
                 </div>
             </div>
-
-            <div class="bg-card border-b border-border px-2 py-2 sm:px-3 shrink-0">
-                <div class="relative w-full sm:max-w-md">
-                    <Search class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
-                    <Input
-                        class="h-11 pl-9"
-                        placeholder="Search products, cuts, or SKU"
-                        bind:value={searchTerm}
-                        aria-label="Search products"
-                    />
-                </div>
-            </div>
-
             <!-- Product grid -->
             <div class="flex-1 overflow-y-auto p-2 sm:p-3 {selectedProduct ? 'pb-52 lg:pb-24' : 'pb-28 lg:pb-3'}">
                 {#if loadingProducts}
@@ -895,79 +1076,67 @@
                 {:else if filteredProducts.length === 0}
                     <div class="flex flex-col items-center justify-center h-full gap-2 text-muted-foreground">
                         <LayoutGrid class="size-7" />
-                        <p class="text-sm">No products</p>
-                        <Button variant="outline" size="sm" onclick={() => goto("/inventory")}>
-                            Add products
-                        </Button>
+                        {#if searchTerm.trim()}
+                            <p class="text-sm">No products match “{searchTerm.trim()}”</p>
+                        {:else}
+                            <p class="text-sm">No products</p>
+                            <Button variant="outline" size="sm" onclick={() => goto("/inventory")}>
+                                Add products
+                            </Button>
+                        {/if}
                     </div>
                 {:else}
                     <ul class="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 md:grid-cols-4 xl:grid-cols-5"
                         aria-label="Products">
                         {#each filteredProducts as product (product.id)}
-                            <li>
+                            {@const stockLeft = availableStock(product)}
+                            {@const inCart = cartQuantity(product.id)}
+                            {@const image = getProductImage(product)}
+                            <li class="h-full">
                                 <button
                                     onclick={() => selectProduct(product)}
-                                    aria-label="{product.name}, ₱{product.price} per {product.unit}"
+                                    aria-label="{product.name}, ₱{product.price} per {product.unit}{inCart > 0 ? `, ${inCart} in cart` : ''}"
                                     aria-pressed={selectedProduct?.id === product.id}
-                                    disabled={availableStock(product) <= 0}
-                                    class="w-full min-h-40 rounded-xl border-2 overflow-hidden text-left transition-all
-                                        focus:outline-none focus-visible:ring-2 focus-visible:ring-ring relative
-                                        disabled:opacity-50 disabled:cursor-not-allowed
-                                        touch-manipulation active:scale-[0.98]
+                                    disabled={stockLeft <= 0}
+                                    class="relative flex h-full w-full flex-col overflow-hidden rounded-xl border-2 bg-card text-left transition-all
+                                        touch-manipulation active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring
+                                        disabled:cursor-not-allowed disabled:opacity-50
                                         {selectedProduct?.id === product.id
                                             ? 'border-primary shadow-md'
-                                            : 'border-border bg-card hover:border-primary/50 hover:shadow-sm'}"
+                                            : inCart > 0 ? 'border-primary/40 hover:border-primary/60' : 'border-border hover:border-primary/50 hover:shadow-sm'}"
                                 >
-                                    <!-- Image or emoji background -->
-                                    {#if getProductImage(product)}
-                                        <img
-                                            src={getProductImage(product)}
-                                            alt={product.name}
-                                            class="absolute inset-0 w-full h-full object-cover opacity-35"
-                                        />
-                                    {/if}
-
-                                    <div class="relative flex flex-col h-full p-2.5 justify-between">
-                                        <div class="text-2xl leading-none">
-                                            {product.image_url && !product.image_url.startsWith("/") && !product.image_url.startsWith("http")
-                                                ? product.image_url
-                                                : categoryEmoji[product.category] ?? "📦"}
-                                        </div>
-
-                                        <div>
-                                            <p class="font-semibold text-xs leading-tight line-clamp-2">
-                                                {product.name}
-                                            </p>
-                                            {#if product.cut_type}
-                                                <p class="text-muted-foreground text-[10px] leading-tight">{product.cut_type}</p>
-                                            {/if}
-                                            <p class="text-primary font-bold text-sm mt-0.5">
-                                                {peso(Number(product.price))}
-                                                <span class="text-muted-foreground font-normal text-[10px]">/{product.unit}</span>
-                                            </p>
-                                            <p class="text-muted-foreground text-[10px] mt-0.5">
-                                                Available: {availableStock(product).toFixed(product.unit === "kg" ? 3 : 0)} {product.unit}
-                                            </p>
-                                        </div>
-
-                                        {#if cartQuantity(product.id) > 0}
-                                            <span class="absolute top-1.5 left-1.5 bg-primary text-primary-foreground text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                                                {cartQuantity(product.id)} in cart
+                                    <div class="relative flex aspect-[4/3] w-full items-center justify-center bg-muted/60">
+                                        {#if image}
+                                            <img src={image} alt="" class="absolute inset-0 h-full w-full object-cover" loading="lazy" />
+                                        {:else}
+                                            <span class="text-4xl leading-none" aria-hidden="true">
+                                                {product.image_url && !product.image_url.startsWith("/") && !product.image_url.startsWith("http")
+                                                    ? product.image_url
+                                                    : categoryEmoji[product.category] ?? "📦"}
                                             </span>
                                         {/if}
-                                        {#if availableStock(product) <= 0}
-                                            <div class="absolute top-1.5 right-1.5">
-                                                <span class="rounded bg-destructive px-1.5 py-0.5 text-[9px] font-bold text-destructive-foreground">
-                                                    OUT OF STOCK
-                                                </span>
-                                            </div>
-                                        {:else if availableStock(product) <= Number(product.low_stock_threshold) && Number(product.low_stock_threshold) > 0}
-                                            <div class="absolute top-1.5 right-1.5">
-                                                <span class="bg-destructive text-destructive-foreground text-[9px] font-bold px-1 py-0.5 rounded">
-                                                    LOW
-                                                </span>
-                                            </div>
+                                        {#if inCart > 0}
+                                            <span class="absolute left-1.5 top-1.5 flex h-6 min-w-6 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-bold text-primary-foreground shadow-sm">
+                                                {product.unit === "kg" ? inCart.toFixed(3).replace(/\.?0+$/, "") : inCart}
+                                            </span>
                                         {/if}
+                                        {#if stockLeft <= 0}
+                                            <span class="absolute right-1.5 top-1.5 rounded bg-destructive px-1.5 py-0.5 text-[10px] font-bold text-destructive-foreground">OUT</span>
+                                        {:else if Number(product.low_stock_threshold) > 0 && stockLeft <= Number(product.low_stock_threshold)}
+                                            <span class="absolute right-1.5 top-1.5 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">LOW</span>
+                                        {/if}
+                                    </div>
+                                    <div class="flex flex-1 flex-col gap-0.5 p-2.5">
+                                        <p class="line-clamp-2 text-sm font-semibold leading-tight">{product.name}</p>
+                                        {#if product.cut_type}
+                                            <p class="truncate text-xs text-muted-foreground">{product.cut_type}</p>
+                                        {/if}
+                                        <p class="mt-auto pt-1 text-base font-bold text-primary">
+                                            {peso(Number(product.price))}<span class="text-xs font-normal text-muted-foreground">/{product.unit}</span>
+                                        </p>
+                                        <p class="text-[11px] text-muted-foreground">
+                                            {stockLeft.toFixed(product.unit === "kg" ? 3 : 0)} {product.unit} left
+                                        </p>
                                     </div>
                                 </button>
                             </li>
@@ -1107,7 +1276,7 @@
         </div>
 
         <!-- RIGHT: Cart (desktop) -->
-        <aside class="hidden lg:flex flex-col w-80 bg-card border-l border-border" aria-label="Shopping cart">
+        <aside class="hidden lg:flex flex-col w-80 xl:w-96 bg-card border-l border-border" aria-label="Shopping cart">
             <div class="px-4 py-3 border-b border-border flex items-center justify-between">
                 <h2 class="font-semibold text-sm flex items-center gap-1.5">
                     <ShoppingCart class="size-4" />
@@ -1151,65 +1320,8 @@
                 {:else}
                     <ul class="divide-y divide-border" aria-label="Cart items">
                         {#each cartItems as item (item.product_id)}
-                            <li class="flex flex-wrap items-start gap-3 px-4 py-3">
-                                <div class="text-base shrink-0">
-                                    {categoryEmoji[item.category] ?? "📦"}
-                                </div>
-                                <div class="flex-1 min-w-0">
-                                    <p class="font-medium text-xs leading-tight truncate">{item.name}</p>
-                                    <p class="text-muted-foreground text-[11px] mt-0.5">
-                                        {item.quantity}{item.unit} × {peso(item.unit_cost)}
-                                    </p>
-                                    {#if discountType && !isDiscountEligible(item.product_id)}
-                                        <p class="text-[11px] text-amber-700 mt-0.5">No statutory discount</p>
-                                    {/if}
-                                </div>
-                                <div class="ml-auto flex shrink-0 items-center gap-1.5">
-                                    {#if item.pricing_type === "fixed"}
-                                        <Button
-                                            variant="outline"
-                                            size="icon"
-                                            class="size-9"
-                                            onclick={() => cart.setQuantity(item.product_id, item.quantity - 1)}
-                                            aria-label="Decrease {item.name} quantity"
-                                        ><Minus class="size-3" /></Button>
-                                        <Input
-                                            type="number"
-                                            min="1"
-                                            max={item.stock_quantity}
-                                            step="1"
-                                            value={item.quantity}
-                                            class="h-9 w-14 px-1 text-center text-xs"
-                                            aria-label="Quantity for {item.name}"
-                                            onchange={(event) => {
-                                                if (!setRetailQuantity(item, event.currentTarget.value)) {
-                                                    event.currentTarget.value = String(item.quantity);
-                                                }
-                                            }}
-                                            onkeydown={(event) => {
-                                                if (event.key === "Enter") event.currentTarget.blur();
-                                            }}
-                                        />
-                                        <Button
-                                            variant="outline"
-                                            size="icon"
-                                            class="size-9"
-                                            onclick={() => cart.setQuantity(item.product_id, item.quantity + 1)}
-                                            disabled={item.quantity >= item.stock_quantity}
-                                            aria-label="Increase {item.name} quantity"
-                                        ><Plus class="size-3" /></Button>
-                                    {/if}
-                                    <span class="font-semibold text-xs text-primary">
-                                        {peso(item.line_total)}
-                                    </span>
-                                    <button
-                                        onclick={() => cart.removeItem(item.product_id)}
-                                        aria-label="Remove {item.name} from cart"
-                                        class="flex size-9 items-center justify-center text-muted-foreground hover:text-destructive transition-colors
-                                            focus:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded">
-                                        <X class="size-4" />
-                                    </button>
-                                </div>
+                            <li class="px-4 py-3">
+                                {@render cartLine(item)}
                             </li>
                         {/each}
                     </ul>
@@ -1218,50 +1330,9 @@
 
             <!-- Total + Checkout -->
             <div class="p-4 border-t border-border space-y-3">
-                <div class="flex justify-between items-center">
-                    <span class="text-sm text-muted-foreground">Subtotal</span>
-                    <span class="font-bold text-lg text-primary">{peso(total)}</span>
-                </div>
-                {#if discountType}
-                    <div class="rounded-lg border border-primary/20 bg-primary/5 p-2.5 text-xs">
-                        <div class="flex items-start justify-between gap-2">
-                            <div>
-                                <p class="font-medium text-primary">{discountLabels[discountType]}</p>
-                                <p class="text-muted-foreground">{discountName} · ID: {discountIdNo}</p>
-                            </div>
-                            <button
-                                type="button"
-                                onclick={removeDiscount}
-                                aria-label="Remove applied discount"
-                                class="flex size-11 items-center justify-center rounded text-muted-foreground hover:bg-primary hover:text-primary-foreground"
-                            >
-                                <X class="size-3.5" />
-                            </button>
-                        </div>
-                        <div class="mt-2 flex justify-between font-medium">
-                            <span>Estimated deduction</span>
-                            <span>-{peso(estimatedTotalDeduction)}</span>
-                        </div>
-                    </div>
-                {:else}
-                    <Button
-                        type="button"
-                        variant="outline"
-                        class="h-11 w-full border-primary/40 bg-primary/5 font-semibold text-primary hover:bg-primary! hover:text-primary-foreground!"
-                        onclick={openDiscountDialog}
-                        disabled={cartItems.length === 0}
-                    >
-                        Apply Discount
-                    </Button>
-                {/if}
-                {#if discountType}
-                    <div class="flex justify-between text-sm font-semibold">
-                        <span>Amount due</span>
-                        <span class="text-primary">{peso(payableTotal)}</span>
-                    </div>
-                {/if}
+                {@render cartTotals()}
                 <Button
-                    class="w-full h-11 text-sm font-semibold"
+                    class="w-full h-14 text-base font-semibold"
                     onclick={beginCheckout}
                     disabled={cartItems.length === 0 || checkoutLoading || !checkoutReady}
                     aria-busy={checkoutLoading}
@@ -1342,100 +1413,16 @@
                     {:else}
                         <ul class="divide-y divide-border">
                             {#each cartItems as item (item.product_id)}
-                                <li class="flex flex-wrap items-start gap-3 py-3">
-                                    <div class="flex-1 min-w-0">
-                                        <p class="font-medium text-sm">{item.name}</p>
-                                        <p class="text-muted-foreground text-xs mt-0.5">
-                                            {item.quantity}{item.unit} × {peso(item.unit_cost)}
-                                        </p>
-                                        {#if discountType && !isDiscountEligible(item.product_id)}
-                                            <p class="text-xs text-amber-700 mt-0.5">No statutory discount</p>
-                                        {/if}
-                                    </div>
-                                    <div class="ml-auto flex shrink-0 items-center gap-2">
-                                        {#if item.pricing_type === "fixed"}
-                                            <Button variant="outline" size="icon" class="size-11" onclick={() => cart.setQuantity(item.product_id, item.quantity - 1)} aria-label="Decrease {item.name}">
-                                                <Minus class="size-4" />
-                                            </Button>
-                                            <Input
-                                                type="number"
-                                                min="1"
-                                                max={item.stock_quantity}
-                                                step="1"
-                                                value={item.quantity}
-                                                class="h-11 w-16 px-1 text-center text-sm"
-                                                aria-label="Quantity for {item.name}"
-                                                onchange={(event) => {
-                                                    if (!setRetailQuantity(item, event.currentTarget.value)) {
-                                                        event.currentTarget.value = String(item.quantity);
-                                                    }
-                                                }}
-                                                onkeydown={(event) => {
-                                                    if (event.key === "Enter") event.currentTarget.blur();
-                                                }}
-                                            />
-                                            <Button variant="outline" size="icon" class="size-11" onclick={() => cart.setQuantity(item.product_id, item.quantity + 1)} disabled={item.quantity >= item.stock_quantity} aria-label="Increase {item.name}">
-                                                <Plus class="size-4" />
-                                            </Button>
-                                        {/if}
-                                        <span class="font-semibold text-sm text-primary">
-                                            {peso(item.line_total)}
-                                        </span>
-                                        <button
-                                            onclick={() => cart.removeItem(item.product_id)}
-                                            aria-label="Remove {item.name}"
-                                            class="flex size-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-destructive"
-                                        >
-                                            <X class="size-4" />
-                                        </button>
-                                    </div>
+                                <li class="py-3">
+                                    {@render cartLine(item)}
                                 </li>
                             {/each}
                         </ul>
                     {/if}
                 </div>
                 <div class="pt-3 border-t space-y-3">
-                    <div class="flex justify-between font-bold">
-                        <span>Subtotal</span>
-                        <span class="text-primary">{peso(total)}</span>
-                    </div>
-                    {#if discountType}
-                        <div class="rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs">
-                            <div class="flex items-start justify-between gap-2">
-                                <div>
-                                    <p class="font-medium text-primary">{discountLabels[discountType]}</p>
-                                    <p class="text-muted-foreground">{discountName} · ID: {discountIdNo}</p>
-                                </div>
-                                <button
-                                    type="button"
-                                    onclick={removeDiscount}
-                                    aria-label="Remove applied discount"
-                                    class="flex size-11 items-center justify-center rounded text-muted-foreground hover:bg-primary hover:text-primary-foreground"
-                                >
-                                    <X class="size-3.5" />
-                                </button>
-                            </div>
-                            <div class="mt-2 flex justify-between font-medium">
-                                <span>Estimated deduction</span>
-                                <span>-{peso(estimatedTotalDeduction)}</span>
-                            </div>
-                        </div>
-                        <div class="flex justify-between font-bold">
-                            <span>Amount due</span>
-                            <span class="text-primary">{peso(payableTotal)}</span>
-                        </div>
-                    {:else}
-                        <Button
-                            type="button"
-                            variant="outline"
-                            class="h-11 w-full border-primary/40 bg-primary/5 font-semibold text-primary hover:bg-primary! hover:text-primary-foreground!"
-                            onclick={openDiscountDialog}
-                            disabled={cartItems.length === 0}
-                        >
-                            Apply Discount
-                        </Button>
-                    {/if}
-                    <Button class="w-full h-11" onclick={beginCheckout}
+                    {@render cartTotals()}
+                    <Button class="w-full h-12 text-base font-semibold" onclick={beginCheckout}
                         disabled={cartItems.length === 0 || checkoutLoading || !checkoutReady}>
                         {#if checkoutLoading}
                             <Loader2 class="size-4 animate-spin mr-2" />

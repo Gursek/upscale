@@ -7,14 +7,24 @@
     import { Badge } from "$lib/components/ui/badge";
     import { Input } from "$lib/components/ui/input";
     import * as Dialog from "$lib/components/ui/dialog";
-    import * as Tabs from "$lib/components/ui/tabs";
     import * as Table from "$lib/components/ui/table";
     import PageHeader from "$lib/components/PageHeader.svelte";
     import TerminalSelect from "$lib/components/TerminalSelect.svelte";
     import {
-        needsTerminalPick, rememberTerminal, terminalLabel, terminalPayload, terminalState,
+        loadTerminals, needsTerminalPick, rememberTerminal, terminalLabel, terminalPayload, terminalState,
+        type TerminalOption,
     } from "$lib/terminals";
-    import { BookOpenText, ChevronDown, ChevronUp, Download, FileArchive, FileBarChart, FileClock, Loader2, LockKeyhole, Play, ReceiptText, ShieldCheck, ShieldAlert } from "lucide-svelte";
+    import { auth } from "$lib/stores/auth";
+    import { can } from "$lib/permissions";
+    import { BadgePercent, BookOpenText, CalendarCheck, CheckCircle2, ChevronDown, ChevronUp, Circle, Download, FileArchive, FileBarChart, FileClock, Loader2, LockKeyhole, Play, ReceiptText, ShieldCheck, ShieldAlert } from "lucide-svelte";
+
+    const tabs = [
+        { value: "daily", label: "POS Daily", icon: ReceiptText },
+        { value: "z", label: "Z-Reading", icon: FileBarChart },
+        { value: "discounts", label: "Discount books", icon: BadgePercent },
+        { value: "journal", label: "E-Journal", icon: BookOpenText },
+        { value: "x", label: "X-Reading", icon: FileClock },
+    ];
 
     let activeTab = $state("daily");
     let invoices = $state<any[]>([]);
@@ -44,6 +54,69 @@
     let readingTerminal = $state("");
     let multiTerminal = $derived(needsTerminalPick($terminalState.terminals));
 
+    // Close the day: the steps for the business date a Z-Reading would close now.
+    let dayCutoff = $state("00:00");
+    let openShifts = $state<any[]>([]);
+    let lateSales = $state<any[]>([]);
+    let dayRecordsLoading = $state(false);
+    let showDaySteps = $state(false);
+    let user = $derived($auth);
+    let canShifts = $derived(can(user, "shifts"));
+    let canLate = $derived(can(user, "sales.late"));
+    let canZ = $derived(can(user, "readings.z"));
+    let businessDate = $derived(businessToday(dayCutoff));
+    let activeTerminals = $derived($terminalState.terminals.filter((t) => t.status === "active"));
+    let terminalsToClose = $derived(activeTerminals.filter((t) => !terminalClosed(t, businessDate)));
+    let shiftsToClose = $derived(openShifts.filter((shift) => shift.business_date <= businessDate));
+    let zDone = $derived(activeTerminals.length > 0 && terminalsToClose.length === 0);
+    let dayClosed = $derived(zDone && shiftsToClose.length === 0 && lateSales.length === 0);
+    let stepsDone = $derived(
+        [shiftsToClose.length === 0, lateSales.length === 0, zDone].filter(Boolean).length
+    );
+
+    function terminalClosed(terminal: TerminalOption, date: string) {
+        // An older branch-wide Z-Reading (no terminal) closed every terminal in its branch.
+        return zReadings.some((reading) =>
+            reading.business_date === date
+            && (reading.terminal_id === terminal.id
+                || (reading.terminal_id == null && reading.branch_id === terminal.branch_id))
+        );
+    }
+
+    /** The Philippine business date right now, given the day's cutoff time (HH:MM). */
+    function businessToday(cutoff: string) {
+        const now = new Date();
+        const time = new Intl.DateTimeFormat("en-GB", {
+            timeZone: "Asia/Manila", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+        }).format(now);
+        return time >= (cutoff || "00:00") ? phDateString(now) : phDateString(new Date(now.getTime() - 86400000));
+    }
+
+    function longDate(date: string) {
+        return new Intl.DateTimeFormat("en-PH", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" })
+            .format(new Date(`${date}T00:00:00Z`));
+    }
+
+    function openZDialog(terminalId = "") {
+        password = "";
+        passwordError = "";
+        if (terminalId) readingTerminal = terminalId;
+        zDialogOpen = true;
+    }
+
+    async function downloadDayRecords() {
+        dayRecordsLoading = true;
+        try {
+            await downloadFile(
+                `/records/export?start=${businessDate}&end=${businessDate}`,
+                `records-${businessDate}.zip`
+            );
+        } finally {
+            dayRecordsLoading = false;
+        }
+    }
+
+
     let dailyInvoices = $derived(
         invoices.filter((invoice) => phDateString(new Date(invoice.date_time)) === selectedDate)
     );
@@ -55,6 +128,12 @@
     let dailyTransactions = $derived(dailyInvoices.filter((invoice) => invoice.status === "active").length);
     let dailyVoids = $derived(dailyInvoices.filter((invoice) => invoice.status === "voided").length);
     let selectedDateZs = $derived(zReadings.filter((reading) => reading.business_date === selectedDate));
+    let discountInvoices = $derived(dailyInvoices.filter((invoice) => invoice.discount_type));
+    let discountTotal = $derived(
+        discountInvoices
+            .filter((invoice) => invoice.status === "active")
+            .reduce((sum, invoice) => sum + Number(invoice.discount_amount || 0), 0)
+    );
 
     async function exportSelectedDateZ() {
         for (const reading of selectedDateZs) {
@@ -100,12 +179,26 @@
                 apiJson<any[]>("/invoices/"),
                 apiJson<any[]>("/readings/z"),
                 apiJson<any[]>("/readings/x"),
+                loadTerminals(),
+                loadDayChecks(),
             ]);
         } catch (e: any) {
             error = e.message || "Failed to load reports";
         } finally {
             loading = false;
         }
+    }
+
+    async function loadDayChecks() {
+        // Each check is optional: a missing permission or a failed call just hides that step.
+        const [me, shifts, late] = await Promise.all([
+            apiJson<any>("/auth/me").catch(() => null),
+            canShifts ? apiJson<any[]>("/cashier-shifts/?status=open").catch(() => []) : Promise.resolve([]),
+            canLate ? apiJson<any[]>("/late-sales/").catch(() => []) : Promise.resolve([]),
+        ]);
+        if (me?.business_day_cutoff) dayCutoff = me.business_day_cutoff;
+        openShifts = shifts;
+        lateSales = late;
     }
 
     function flash(message: string, isError = false) {
@@ -275,37 +368,130 @@
         {#if loading}
             <div class="h-64 flex items-center justify-center"><Loader2 class="size-6 animate-spin text-muted-foreground" /></div>
         {:else}
-            <section class="bg-background border rounded-xl p-4 mb-4 flex flex-col md:flex-row md:items-end gap-3">
-                <div class="flex-1">
-                    <h2 class="font-semibold flex items-center gap-2"><FileArchive class="size-4 text-primary" /> All records for a period</h2>
-                    <p class="text-sm text-muted-foreground mt-1">One ZIP with this branch's invoice registers, discount books, returns, Z-Readings, saved e-journals and activity log, ready to hand to the BIR or your accountant. Up to 31 days at a time.</p>
-                </div>
-                <div class="flex flex-wrap items-end gap-2">
-                    <div class="space-y-1">
-                        <label for="archive-start" class="text-xs font-medium">From</label>
-                        <Input id="archive-start" type="date" bind:value={archiveStartDate} max={archiveEndDate} />
+            <div class="grid gap-4 mb-4 lg:grid-cols-3">
+                <section class="bg-background border rounded-xl lg:col-span-2 {dayClosed && !showDaySteps ? 'self-start' : ''}" aria-labelledby="close-day-title">
+                    {#if dayClosed && !showDaySteps}
+                        <div class="p-4 flex flex-wrap items-center gap-3">
+                            <CheckCircle2 class="size-5 text-green-600 shrink-0" />
+                            <div class="flex-1 min-w-0 basis-56">
+                                <h2 id="close-day-title" class="font-semibold">{longDate(businessDate)} is closed</h2>
+                                <p class="text-sm text-muted-foreground">Every shift is closed and every terminal has its Z-Reading.</p>
+                            </div>
+                            <div class="flex gap-2 ml-8 sm:ml-0">
+                                <Button variant="outline" size="sm" onclick={downloadDayRecords} disabled={dayRecordsLoading}>
+                                    {#if dayRecordsLoading}<Loader2 class="animate-spin" />{:else}<Download />{/if} Day's records
+                                </Button>
+                                <Button variant="ghost" size="sm" onclick={() => showDaySteps = true}>Show steps</Button>
+                            </div>
+                        </div>
+                    {:else}
+                        <div class="p-4 pb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <CalendarCheck class="size-4 text-primary shrink-0" />
+                            <h2 id="close-day-title" class="font-semibold flex-1 min-w-0">Close the day · {longDate(businessDate)}</h2>
+                            <span class="text-xs text-muted-foreground tabular-nums">{stepsDone} of 3 done</span>
+                            {#if dayClosed}<Button variant="ghost" size="sm" onclick={() => showDaySteps = false}>Hide</Button>{/if}
+                        </div>
+                        <ol class="divide-y">
+                            {@render dayStep(
+                                shiftsToClose.length === 0,
+                                "Close every cashier shift",
+                                !canShifts
+                                    ? "Managers close shifts on the Shifts page."
+                                    : shiftsToClose.length === 0
+                                        ? "No shifts are open."
+                                        : `${shiftsToClose.length} still open: ${[...new Set(shiftsToClose.map((shift) => shift.cashier_name ?? "a cashier"))].join(", ")}`,
+                                shiftsToClose.length > 0 ? { label: "Go to shifts", run: () => goto("/shifts") } : null,
+                            )}
+                            {@render dayStep(
+                                lateSales.length === 0,
+                                "Deal with offline sales",
+                                !canLate
+                                    ? "A manager reviews sales recorded while offline."
+                                    : lateSales.length === 0
+                                        ? "No offline sales are waiting."
+                                        : `${lateSales.length} ${lateSales.length === 1 ? "sale is" : "sales are"} waiting for a manager.`,
+                                lateSales.length > 0 ? { label: "Review", run: () => goto("/shifts") } : null,
+                            )}
+                            <li class="flex items-start gap-3 px-4 py-3">
+                                {#if zDone}<CheckCircle2 class="size-5 text-green-600 shrink-0 mt-0.5" />{:else}<Circle class="size-5 text-muted-foreground shrink-0 mt-0.5" />{/if}
+                                <div class="flex-1 min-w-0">
+                                    <p class="text-sm font-medium">Run the Z-Reading for every terminal</p>
+                                    {#if activeTerminals.length === 0}
+                                        <p class="text-sm text-muted-foreground">No active terminals yet.</p>
+                                    {:else}
+                                        <div class="mt-1.5 flex flex-wrap gap-1.5">
+                                            {#each activeTerminals as terminal (terminal.id)}
+                                                {@const closed = terminalClosed(terminal, businessDate)}
+                                                <span class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs {closed ? 'border-green-500/30 bg-green-500/10 text-green-700' : 'text-muted-foreground'}">
+                                                    {#if closed}<CheckCircle2 class="size-3" />{:else}<Circle class="size-3" />{/if}
+                                                    {terminal.name} ({terminal.code})
+                                                </span>
+                                            {/each}
+                                        </div>
+                                        {#if !zDone && !canZ}<p class="text-xs text-muted-foreground mt-1">Ask an owner or manager to run it.</p>{/if}
+                                    {/if}
+                                </div>
+                                {#if !zDone && canZ && terminalsToClose.length > 0}
+                                    <Button size="sm" class="shrink-0" onclick={() => openZDialog(String(terminalsToClose[0].id))}>
+                                        <LockKeyhole /> Run Z-Reading
+                                    </Button>
+                                {/if}
+                            </li>
+                            <li class="flex items-start gap-3 px-4 py-3">
+                                <Download class="size-5 text-muted-foreground shrink-0 mt-0.5" />
+                                <div class="flex-1 min-w-0">
+                                    <p class="text-sm font-medium">Download the day's records <span class="font-normal text-muted-foreground">· optional</span></p>
+                                    <p class="text-sm text-muted-foreground">A ZIP of everything recorded on {longDate(businessDate)}.</p>
+                                </div>
+                                <Button variant="outline" size="sm" class="shrink-0" onclick={downloadDayRecords} disabled={dayRecordsLoading}>
+                                    {#if dayRecordsLoading}<Loader2 class="animate-spin" />{:else}<Download />{/if} ZIP
+                                </Button>
+                            </li>
+                        </ol>
+                    {/if}
+                </section>
+
+                <section class="bg-background border rounded-xl p-4 flex flex-col gap-3">
+                    <div>
+                        <h2 class="font-semibold flex items-center gap-2"><FileArchive class="size-4 text-primary" /> All records for a period</h2>
+                        <p class="text-sm text-muted-foreground mt-1">One ZIP with the invoice registers, discount books, returns, Z-Readings, saved e-journals and activity log, for the BIR or your accountant. Up to 31 days.</p>
                     </div>
-                    <div class="space-y-1">
-                        <label for="archive-end" class="text-xs font-medium">To</label>
-                        <Input id="archive-end" type="date" bind:value={archiveEndDate} min={archiveStartDate} />
+                    <div class="grid grid-cols-2 gap-2 mt-auto">
+                        <div class="space-y-1">
+                            <label for="archive-start" class="text-xs font-medium">From</label>
+                            <Input id="archive-start" type="date" bind:value={archiveStartDate} max={archiveEndDate} />
+                        </div>
+                        <div class="space-y-1">
+                            <label for="archive-end" class="text-xs font-medium">To</label>
+                            <Input id="archive-end" type="date" bind:value={archiveEndDate} min={archiveStartDate} />
+                        </div>
                     </div>
-                    <Button onclick={downloadRecordsArchive} disabled={archiving}>
+                    <Button variant="outline" onclick={downloadRecordsArchive} disabled={archiving}>
                         {#if archiving}<Loader2 class="animate-spin" />{:else}<Download />{/if}
                         Download ZIP
                     </Button>
-                </div>
-            </section>
-            <Tabs.Root bind:value={activeTab}>
-                <Tabs.List class="grid w-full grid-cols-2 md:grid-cols-4 mb-4">
-                    <Tabs.Trigger value="daily"><ReceiptText /> POS Daily</Tabs.Trigger>
-                    <Tabs.Trigger value="z"><FileBarChart /> Z-Reading</Tabs.Trigger>
-                    <Tabs.Trigger value="journal"><BookOpenText /> E-Journal</Tabs.Trigger>
-                    <Tabs.Trigger value="x"><FileClock /> X-Reading</Tabs.Trigger>
-                </Tabs.List>
+                </section>
+            </div>
 
-                <Tabs.Content value="daily" class="space-y-4">
-                    <section class="bg-background border rounded-xl p-4 flex flex-col md:flex-row md:items-end gap-3">
-                        <div class="flex-1">
+            <div class="mb-4 overflow-x-auto [scrollbar-width:none]">
+                <div class="inline-flex rounded-lg border bg-background p-0.5" role="tablist" aria-label="Report type">
+                    {#each tabs as tab (tab.value)}
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === tab.value}
+                            class="h-8 rounded-md px-3 text-sm inline-flex items-center gap-1.5 whitespace-nowrap transition-colors {activeTab === tab.value ? 'bg-primary font-semibold text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}"
+                            onclick={() => activeTab = tab.value}
+                        >
+                            <tab.icon class="size-4" /> {tab.label}
+                        </button>
+                    {/each}
+                </div>
+            </div>
+
+                {#if activeTab === "daily"}<div class="space-y-4">
+                    <section class="bg-background border rounded-xl p-4 flex flex-wrap items-end gap-3">
+                        <div class="flex-1 basis-72">
                             <h2 class="font-semibold">POS Daily Report</h2>
                             <p class="text-sm text-muted-foreground">All invoices and voids recorded for a Philippine business date.</p>
                         </div>
@@ -371,15 +557,15 @@
                             </Table.Root>
                         {/if}
                     </section>
-                </Tabs.Content>
+                </div>
 
-                <Tabs.Content value="z" class="space-y-4">
+                {:else if activeTab === "z"}<div class="space-y-4">
                     <section class="bg-background border rounded-xl p-4 flex items-center gap-3">
                         <div class="flex-1">
                             <h2 class="font-semibold">Z-Reading Report</h2>
                             <p class="text-sm text-muted-foreground">Final end-of-day sales closure. One per terminal per business date; it closes only that terminal.</p>
                         </div>
-                        <Button onclick={() => { password = ""; passwordError = ""; zDialogOpen = true; }}>
+                        <Button onclick={() => openZDialog()} disabled={!canZ} title={canZ ? undefined : "Needs the Z-Reading permission"}>
                             <LockKeyhole /> Generate Z-Reading
                         </Button>
                     </section>
@@ -445,9 +631,74 @@
                             </Table.Root>
                         {/if}
                     </section>
-                </Tabs.Content>
+                </div>
 
-                <Tabs.Content value="journal" class="space-y-4">
+                {:else if activeTab === "discounts"}<div class="space-y-4">
+                    <section class="bg-background border rounded-xl p-4 flex flex-wrap items-end gap-3">
+                        <div class="flex-1 basis-72">
+                            <h2 class="font-semibold">Discount books</h2>
+                            <p class="text-sm text-muted-foreground">Senior citizen, PWD and other statutory discounts given on a date, with each customer's ID.</p>
+                        </div>
+                        <div class="space-y-1">
+                            <label for="discount-date" class="text-xs font-medium">Date</label>
+                            <Input id="discount-date" type="date" bind:value={selectedDate} />
+                        </div>
+                        <Button variant="outline" onclick={() => downloadFile(`/readings/statutory-discounts/export?date=${selectedDate}`, `statutory-discount-books-${selectedDate}.xlsx`)}>
+                            <Download /> Export Excel
+                        </Button>
+                    </section>
+                    <section class="bg-background border rounded-xl overflow-hidden">
+                        {#if discountInvoices.length === 0}
+                            <div class="py-16 text-center text-muted-foreground">
+                                <BadgePercent class="size-8 mx-auto mb-2" />
+                                <p class="font-medium text-sm">No statutory discounts on this date</p>
+                                <p class="text-xs mt-1">Sales with a senior citizen, PWD or other statutory discount will appear here.</p>
+                            </div>
+                        {:else}
+                            <div class="overflow-x-auto">
+                                <Table.Root>
+                                    <Table.Header>
+                                        <Table.Row>
+                                            <Table.Head>Invoice</Table.Head>
+                                            <Table.Head>Type</Table.Head>
+                                            <Table.Head>Customer</Table.Head>
+                                            <Table.Head>ID no.</Table.Head>
+                                            <Table.Head class="text-right">Discount</Table.Head>
+                                            <Table.Head class="text-right">Total</Table.Head>
+                                        </Table.Row>
+                                    </Table.Header>
+                                    <Table.Body>
+                                        {#each discountInvoices as invoice (invoice.id)}
+                                            <Table.Row class={invoice.status === "active" ? "" : "text-muted-foreground"}>
+                                                <Table.Cell class="font-mono whitespace-nowrap">
+                                                    {invoiceNumber(invoice)}
+                                                    <span class="block text-xs text-muted-foreground font-sans">{formatDateTime(invoice.date_time)}</span>
+                                                </Table.Cell>
+                                                <Table.Cell class="whitespace-nowrap">
+                                                    <Badge variant="secondary">{invoice.discount_label ?? invoice.discount_type}</Badge>
+                                                    {#if invoice.status !== "active"}<Badge variant="destructive" class="ml-1">{invoice.status}</Badge>{/if}
+                                                </Table.Cell>
+                                                <Table.Cell>{invoice.discount_beneficiary_name || "—"}</Table.Cell>
+                                                <Table.Cell class="font-mono text-xs">{invoice.discount_id_no || "—"}</Table.Cell>
+                                                <Table.Cell class="text-right tabular-nums">{money(invoice.discount_amount)}</Table.Cell>
+                                                <Table.Cell class="text-right tabular-nums font-medium">{money(invoice.total_amount)}</Table.Cell>
+                                            </Table.Row>
+                                        {/each}
+                                    </Table.Body>
+                                    <Table.Footer>
+                                        <Table.Row>
+                                            <Table.Cell colspan={4} class="font-semibold">Discounts given (voids left out)</Table.Cell>
+                                            <Table.Cell class="text-right font-bold tabular-nums">{money(discountTotal)}</Table.Cell>
+                                            <Table.Cell></Table.Cell>
+                                        </Table.Row>
+                                    </Table.Footer>
+                                </Table.Root>
+                            </div>
+                        {/if}
+                    </section>
+                </div>
+
+                {:else if activeTab === "journal"}<div class="space-y-4">
                     <section class="bg-background border rounded-xl p-5 space-y-4">
                         <div>
                             <h2 class="font-semibold">E-Journal</h2>
@@ -531,9 +782,9 @@
                             </div>
                         {/if}
                     </section>
-                </Tabs.Content>
+                </div>
 
-                <Tabs.Content value="x" class="space-y-4">
+                {:else if activeTab === "x"}<div class="space-y-4">
                     <section class="bg-background border rounded-xl p-4 flex flex-wrap items-end gap-3">
                         <div class="flex-1">
                             <h2 class="font-semibold">X-Reading</h2>
@@ -589,17 +840,28 @@
                             </Table.Root>
                         {/if}
                     </section>
-                </Tabs.Content>
-            </Tabs.Root>
+                </div>
+                {/if}
         {/if}
     </main>
 </div>
+
+{#snippet dayStep(done: boolean, title: string, detail: string, action: { label: string; run: () => void } | null)}
+    <li class="flex items-start gap-3 px-4 py-3">
+        {#if done}<CheckCircle2 class="size-5 text-green-600 shrink-0 mt-0.5" />{:else}<Circle class="size-5 text-muted-foreground shrink-0 mt-0.5" />{/if}
+        <div class="flex-1 min-w-0">
+            <p class="text-sm font-medium">{title}</p>
+            <p class="text-sm text-muted-foreground [overflow-wrap:anywhere]">{detail}</p>
+        </div>
+        {#if action}<Button variant="outline" size="sm" class="shrink-0" onclick={action.run}>{action.label}</Button>{/if}
+    </li>
+{/snippet}
 
 <Dialog.Root bind:open={zDialogOpen}>
     <Dialog.Content>
         <Dialog.Header>
             <Dialog.Title>Confirm Z-Reading</Dialog.Title>
-            <Dialog.Description>Enter your password to close the current Philippine business date on this terminal.</Dialog.Description>
+            <Dialog.Description>Enter your password to close {longDate(businessDate)} on this terminal. It can't be reopened.</Dialog.Description>
         </Dialog.Header>
         <div class="space-y-2">
             <TerminalSelect id="z-terminal" bind:value={readingTerminal} />

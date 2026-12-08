@@ -62,3 +62,25 @@
     @apply font-sans;
   }
 }
+/* App shell: the phone tab bar's height, so pages and fixed bars sit above it. */
+.app-shell {
+  --app-bottom-nav: calc(4rem + env(safe-area-inset-bottom));
+}
+@media (width >= 48rem) {
+  .app-shell {
+    --app-bottom-nav: 0px;
+  }
+}
+@media print {
+  .app-shell {
+    --app-bottom-nav: 0px;
+  }
+}
+
+/* A page's full height, less the phone tab bar. */
+@utility min-h-app {
+  min-height: calc(100dvh - var(--app-bottom-nav, 0px));
+}
+@utility h-app {
+  height: calc(100dvh - var(--app-bottom-nav, 0px));
+}

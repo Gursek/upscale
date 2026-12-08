@@ -9,7 +9,7 @@
     import { Separator } from "$lib/components/ui/separator";
     import * as Dialog from "$lib/components/ui/dialog";
     import * as AlertDialog from "$lib/components/ui/alert-dialog";
-    import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
     import TerminalSelect from "$lib/components/TerminalSelect.svelte";
     import ReturnDialog from "./ReturnDialog.svelte";
     import { openPrintable } from "$lib/documents";
@@ -18,11 +18,7 @@
     } from "$lib/terminals";
     import { auth } from "$lib/stores/auth";
     import { can } from "$lib/permissions";
-    import {
-        ReceiptText, Search, Eye,
-        Ban, Loader2, ChevronDown, ChevronUp,
-        Download, FileText, LockKeyhole, Printer, Undo2
-    } from "lucide-svelte";
+    import { Search, Eye, Ban, Loader2, Download, FileText, LockKeyhole, Printer, Undo2 } from "lucide-svelte";
 
     // --- State ---
     const PAGE_SIZE = 50;
@@ -283,14 +279,10 @@
 
 <svelte:head><title>Sales history · UpScale POS</title></svelte:head>
 
-<div class="min-h-screen bg-muted/30">
+<div class="min-h-app bg-muted/30">
 
     <!-- Header -->
-    <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
-        <ReceiptText class="size-5 text-primary" />
-        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Sales History</h1>
-        <AppQuickNav current="/invoices" />
-    </header>
+    <PageHeader title="Sales history" subtitle="Every sale, return and void" />
 
     <!-- Alerts -->
     {#if error}

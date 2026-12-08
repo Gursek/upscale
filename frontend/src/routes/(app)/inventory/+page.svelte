@@ -12,7 +12,7 @@
     import * as Select from "$lib/components/ui/select";
     import * as Dialog from "$lib/components/ui/dialog";
     import * as AlertDialog from "$lib/components/ui/alert-dialog";
-    import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
     import { can } from "$lib/permissions";
     import {
         Plus, Pencil, Archive, RotateCcw, Trash2,
@@ -546,19 +546,16 @@
                                     {/if}
 {/snippet}
 
-<div class="min-h-screen bg-muted/30">
+<div class="min-h-app bg-muted/30">
 
     <!-- Header -->
-    <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
-        <Package class="size-5 text-primary" />
-        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Inventory</h1>
-        {#if can($auth, "products")}
-        <Button size="sm" onclick={openCreateDialog} aria-label="Add new product">
-            <Plus class="size-4 mr-1" /> Add Product
-        </Button>
-        {/if}
-        <AppQuickNav current="/inventory" />
-    </header>
+    <PageHeader title="Inventory">
+        {#snippet actions()}
+            {#if can($auth, "products")}
+            <Button onclick={openCreateDialog} aria-label="Add new product"><Plus class="size-4" /> Add product</Button>
+            {/if}
+        {/snippet}
+    </PageHeader>
 
     <!-- Alerts -->
     {#if error}

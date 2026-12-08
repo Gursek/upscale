@@ -9,15 +9,13 @@
     import {
         branchName, branchPayload, branchState, loadBranches, needsBranchPick, rememberBranch,
     } from "$lib/branches";
-    import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
     import { Label } from "$lib/components/ui/label";
     import { Badge } from "$lib/components/ui/badge";
     import * as Dialog from "$lib/components/ui/dialog";
-    import {
-        Ban, Camera, ImageIcon, Loader2, PackagePlus, Plus, ReceiptText, Trash2, Truck, Wallet,
-    } from "lucide-svelte";
+    import { Ban, Camera, ImageIcon, Loader2, PackagePlus, Plus, ReceiptText, Trash2, Truck } from "lucide-svelte";
 
     type ExpenseItem = {
         id: number;
@@ -477,15 +475,12 @@
 
 <svelte:head><title>Expenses · UpScale POS</title></svelte:head>
 
-<div class="min-h-screen bg-muted/30">
-    <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
-        <Wallet class="size-5 text-primary" />
-        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Expenses</h1>
-        <Button size="sm" onclick={openCreate}>
-            <Plus class="size-4 mr-1" /> Record expense
-        </Button>
-        <AppQuickNav current="/expenses" />
-    </header>
+<div class="min-h-app bg-muted/30">
+    <PageHeader title="Expenses">
+        {#snippet actions()}
+            <Button onclick={openCreate}><Plus class="size-4" /> Record expense</Button>
+        {/snippet}
+    </PageHeader>
 
     {#if error}
         <div class="bg-destructive/10 text-destructive text-sm px-4 py-2 text-center" role="alert">{error}</div>

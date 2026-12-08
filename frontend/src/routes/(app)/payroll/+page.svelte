@@ -2,8 +2,8 @@
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
-    import AppQuickNav from "$lib/components/AppQuickNav.svelte";
-    import { HandCoins } from "lucide-svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
+    import {  } from "lucide-svelte";
     import RunsTab from "./RunsTab.svelte";
     import EmployeesTab from "./EmployeesTab.svelte";
     import ValeTab from "./ValeTab.svelte";
@@ -35,12 +35,8 @@
 
 <svelte:head><title>Payroll · UpScale POS</title></svelte:head>
 
-<div class="min-h-screen bg-muted/30">
-    <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
-        <HandCoins class="size-5 text-primary" />
-        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Payroll</h1>
-        <AppQuickNav current="/payroll" />
-    </header>
+<div class="min-h-app bg-muted/30">
+    <PageHeader title="Payroll" subtitle="Pay runs, employees and cash advances" />
 
     <div class="max-w-5xl mx-auto p-4 space-y-4">
         <div class="flex rounded-md border overflow-hidden text-sm w-fit bg-background" role="tablist">

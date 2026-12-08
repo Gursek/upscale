@@ -61,7 +61,10 @@
 
     function updateTargetPosition() {
         if (!open || !currentStep) return;
-        const target = document.querySelector<HTMLElement>(currentStep.target);
+        // The first match that is on screen: the same link can sit in the
+        // desktop sidebar and in the phone menu, and only one shows.
+        const target = Array.from(document.querySelectorAll<HTMLElement>(currentStep.target))
+            .find((el) => el.getClientRects().length > 0);
         if (!target) {
             targetRect = null;
             return;
@@ -80,7 +83,10 @@
     async function focusCurrentTarget() {
         if (!open || !currentStep) return;
         await tick();
-        const target = document.querySelector<HTMLElement>(currentStep.target);
+        // The first match that is on screen: the same link can sit in the
+        // desktop sidebar and in the phone menu, and only one shows.
+        const target = Array.from(document.querySelectorAll<HTMLElement>(currentStep.target))
+            .find((el) => el.getClientRects().length > 0);
         if (!target) {
             targetRect = null;
             return;

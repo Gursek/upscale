@@ -3,13 +3,12 @@
     import { onMount } from "svelte";
     import { tick } from "svelte";
     import { auth } from "$lib/stores/auth";
-    import { canOpen } from "$lib/permissions";
     import PinSwitchDialog from "$lib/components/PinSwitchDialog.svelte";
     import { cart, cartSummary } from "$lib/stores/cart";
-    import { apiJson, apiFetch, API_BASE, OfflineInvoiceQueuedError, currentSessionContext, revokeCurrentSession } from "$lib/api";
+    import { apiJson, apiFetch, API_BASE, OfflineInvoiceQueuedError, currentSessionContext } from "$lib/api";
     import { isNetworkFailure, readSnapshot, saveSnapshot } from "$lib/device-snapshot";
     import { tinError } from "$lib/tax-ids";
-    import NotificationBell from "$lib/components/NotificationBell.svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
     import { goto } from "$app/navigation";
     import { Button } from "$lib/components/ui/button";
     import { Badge } from "$lib/components/ui/badge";
@@ -26,12 +25,7 @@
     import * as Select from "$lib/components/ui/select";
     import * as Sheet from "$lib/components/ui/sheet";
     import * as Dialog from "$lib/components/ui/dialog";
-    import {
-        ShoppingBasket, ShoppingCart, Trash2, Loader2, Search,
-        Scale, FileBarChart, LayoutDashboard, LayoutGrid, Package, ReceiptText,
-        Users, LogOut, Settings, Plus, Minus, UserRoundCog,
-        ScanLine, X, Ban, CloudOff, Clock3, Monitor
-    } from "lucide-svelte";
+    import { ShoppingCart, Loader2, Search, Scale, LayoutGrid, ReceiptText, Plus, Minus, UserRoundCog, ScanLine, X, Ban, CloudOff, Monitor } from "lucide-svelte";
 
     type Terminal = {
         id: number;
@@ -720,12 +714,6 @@
         }
     }
 
-    async function logout() {
-        await revokeCurrentSession();
-        auth.logout();
-        goto("/login");
-    }
-
     const categoryLabels: Record<string, string> = {
         all: "All", beef: "Beef", pork: "Pork",
         chicken: "Chicken", fish: "Fish", retail: "Retail", veggies: "Veggies"
@@ -749,82 +737,37 @@
 
 <svelte:head><title>POS · UpScale POS</title></svelte:head>
 
-<div class="flex flex-col h-screen bg-[hsl(var(--background))]">
+<div class="flex flex-col h-app bg-[hsl(var(--background))]">
 
-    <!-- Header -->
-    <header class="bg-card border-b border-border px-2 sm:px-4 min-h-14 flex items-center justify-between gap-2 shrink-0 shadow-sm">
-        <div class="flex min-w-0 items-center gap-2">
-            <ShoppingBasket class="size-4 text-primary" />
-            <span class="max-w-28 truncate text-sm font-semibold tracking-tight sm:max-w-48">
-                {user?.business_name ?? "UpScale POS"}
-            </span>
-        </div>
-        <nav class="flex min-w-0 items-center overflow-x-auto scrollbar-none" aria-label="Main navigation">
+    <PageHeader title="POS" subtitle={[user?.business_name, user?.context.branch_name].filter(Boolean).join(" · ")} class="min-h-14 md:px-4">
+        {#snippet actions()}
             {#if oldestSavedCopy !== null}
                 <div
-                    class="mr-2 flex shrink-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs text-amber-700"
+                    class="flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs text-amber-700"
                     role="status"
                     title="Products, prices and your shift come from this device's saved copy. The server checks each sale when it syncs."
                 >
                     <CloudOff class="size-3.5" />
-                    <span>Offline · saved {new Date(oldestSavedCopy).toLocaleString("en-PH", { timeZone: "Asia/Manila", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+                    <span class="hidden sm:inline">Offline · saved {new Date(oldestSavedCopy).toLocaleString("en-PH", { timeZone: "Asia/Manila", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+                    <span class="sm:hidden">Offline</span>
                 </div>
             {/if}
             {#if queuedSaleCount > 0}
                 <div
-                    class="mr-2 flex items-center gap-1 rounded-full border px-2 py-1 text-xs {managerReviewSaleCount > 0 ? 'border-red-500/30 bg-red-500/10 text-red-700' : 'border-amber-500/30 bg-amber-500/10 text-amber-700'}"
+                    class="flex items-center gap-1 rounded-full border px-2 py-1 text-xs {managerReviewSaleCount > 0 ? 'border-red-500/30 bg-red-500/10 text-red-700' : 'border-amber-500/30 bg-amber-500/10 text-amber-700'}"
                     role="status"
                     aria-label={queueStatusLabel}
                 >
                     <CloudOff class="size-3.5" />
-                    <span>{queueStatusLabel}</span>
+                    <span class="hidden sm:inline">{queueStatusLabel}</span>
+                    <span class="sm:hidden">{queuedSaleCount}</span>
                 </div>
             {/if}
-            <NotificationBell />
-            {#if canOpen($auth, "/shifts")}
-            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Cashier shifts" onclick={() => goto("/shifts")}>
-                <Clock3 class="size-4" />
-            </Button>
-            {/if}
-            {#if canOpen($auth, "/dashboard")}
-            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Dashboard" onclick={() => goto("/dashboard")}>
-                <LayoutDashboard class="size-4" />
-            </Button>
-            {/if}
-            {#if canOpen($auth, "/inventory")}
-            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Inventory" onclick={() => goto("/inventory")}>
-                <Package class="size-4" />
-            </Button>
-            {/if}
-            {#if canOpen($auth, "/invoices")}
-            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Sales history" onclick={() => goto("/invoices")}>
-                <ReceiptText class="size-4" />
-            </Button>
-            {/if}
-            {#if canOpen($auth, "/reports")}
-            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="BIR reports" onclick={() => goto("/reports")}>
-                <FileBarChart class="size-4" />
-            </Button>
-            {/if}
-            {#if canOpen($auth, "/suppliers")}
-            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Suppliers" onclick={() => goto("/suppliers")}>
-                <Users class="size-4" />
-            </Button>
-            {/if}
-            {#if canOpen($auth, "/settings")}
-            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Settings" onclick={() => goto("/settings")}>
-                <Settings class="size-4" />
-            </Button>
-            {/if}
-            <div class="w-px h-4 bg-border mx-1"></div>
-            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Switch cashier" title="Switch cashier" onclick={() => (pinSwitchOpen = true)}>
+            <Button variant="ghost" size="icon" class="size-10" aria-label="Switch cashier" title="Switch cashier" onclick={() => (pinSwitchOpen = true)}>
                 <UserRoundCog class="size-4" />
             </Button>
-            <Button variant="ghost" size="icon" class="size-11 hover:bg-primary! hover:text-primary-foreground!" aria-label="Log out" onclick={logout}>
-                <LogOut class="size-4" />
-            </Button>
-        </nav>
-    </header>
+        {/snippet}
+    </PageHeader>
 
     <!-- Alerts -->
     {#if error}
@@ -1047,12 +990,12 @@
                     ></button>
                 {/if}
                 <div
-                    class="fixed left-0 right-0 z-[60] border-t border-border bg-card p-3
+                    class="fixed left-0 right-0 md:left-[72px] z-[60] border-t border-border bg-card p-3
                         transition-[bottom,box-shadow,border-radius] duration-300 ease-out
                         lg:right-80
                         {weightInputActive
                             ? 'bottom-[max(6rem,calc(50dvh-7rem))] rounded-t-2xl shadow-2xl'
-                            : 'bottom-[5.25rem] shadow-[0_-2px_8px_rgba(0,0,0,0.06)] lg:bottom-0'}"
+                            : 'bottom-[calc(5.25rem+var(--app-bottom-nav,0px))] shadow-[0_-2px_8px_rgba(0,0,0,0.06)] lg:bottom-0'}"
                     aria-live="polite">
                     <div class="mx-auto flex max-w-2xl flex-wrap items-center gap-2 sm:gap-3">
 
@@ -1335,7 +1278,7 @@
     </div>
 
     <!-- Mobile: bottom cart action bar -->
-    <div class="lg:hidden fixed bottom-0 left-0 right-0 z-50 border-t bg-background/95 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-lg backdrop-blur">
+    <div class="lg:hidden fixed bottom-[var(--app-bottom-nav,0px)] left-0 right-0 md:left-[72px] z-50 border-t bg-background/95 px-3 pt-3 pb-3 md:pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-lg backdrop-blur">
         <Sheet.Root bind:open={cartOpen}>
             <div class="grid grid-cols-[1fr_auto_auto] items-center gap-2">
                 <Sheet.Trigger>

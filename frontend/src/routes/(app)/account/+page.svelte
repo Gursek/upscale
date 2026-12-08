@@ -6,8 +6,8 @@
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
     import { Label } from "$lib/components/ui/label";
-    import AppQuickNav from "$lib/components/AppQuickNav.svelte";
-    import { KeyRound, Loader2, LogOut, UserRound } from "lucide-svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
+    import { KeyRound, Loader2, LogOut } from "lucide-svelte";
 
     let currentPassword = $state("");
     let newPassword = $state("");
@@ -60,12 +60,8 @@
 
 <svelte:head><title>My account · UpScale POS</title></svelte:head>
 
-<div class="min-h-screen bg-muted/30">
-    <header class="bg-background border-b px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
-        <UserRound class="size-5 text-primary" />
-        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">My account</h1>
-        {#if !mustChange}<AppQuickNav current="/account" />{/if}
-    </header>
+<div class="min-h-app bg-muted/30">
+    <PageHeader title="My account" subtitle="Your name, sign-in and POS PIN" />
 
     <main class="max-w-md mx-auto p-4 space-y-4">
         {#if mustChange}

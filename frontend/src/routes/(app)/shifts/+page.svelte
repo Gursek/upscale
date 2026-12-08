@@ -4,7 +4,7 @@
     import { goto } from "$app/navigation";
     import { auth } from "$lib/stores/auth";
     import { apiJson } from "$lib/api";
-    import AppQuickNav from "$lib/components/AppQuickNav.svelte";
+    import PageHeader from "$lib/components/PageHeader.svelte";
     import LateSalesPanel from "$lib/components/LateSalesPanel.svelte";
     import { getSalesWaitingForShift } from "$lib/offline-queue";
     import { can } from "$lib/permissions";
@@ -13,7 +13,7 @@
     import { Label } from "$lib/components/ui/label";
     import { Badge } from "$lib/components/ui/badge";
     import * as Select from "$lib/components/ui/select";
-    import { Clock3, Loader2, LockKeyhole, Monitor, Play, Store, WalletCards } from "lucide-svelte";
+    import { Loader2, LockKeyhole, Monitor, Play, Store, WalletCards } from "lucide-svelte";
 
     type Terminal = {
         id: number;
@@ -200,12 +200,8 @@
 
 <svelte:head><title>Cashier shifts · UpScale POS</title></svelte:head>
 
-<div class="min-h-screen bg-muted/30">
-    <header class="sticky top-0 z-10 flex items-center gap-3 border-b bg-background px-4 py-3">
-        <Clock3 class="size-5 text-primary" />
-        <h1 class="min-w-0 flex-1 truncate font-semibold text-sm">Cashier Shifts</h1>
-        <AppQuickNav current="/shifts" />
-    </header>
+<div class="min-h-app bg-muted/30">
+    <PageHeader title="Cashier shifts" subtitle="Open and close cash drawers" />
 
     {#if error}
         <div class="bg-destructive/10 px-4 py-2 text-center text-sm text-destructive" role="alert">{error}</div>

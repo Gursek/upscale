@@ -655,6 +655,8 @@ def list_invoices():
             Invoice.invoice_number.ilike(pattern),
             Invoice.status.ilike(pattern),
             Invoice.invoice_type.ilike(pattern),
+            Invoice.buyer_name.ilike(pattern),
+            Invoice.discount_beneficiary_name.ilike(pattern),
         ))
     matching_count = page_query.order_by(None).count() if search else summary_row[0]
 

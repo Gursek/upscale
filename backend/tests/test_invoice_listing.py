@@ -72,3 +72,16 @@ def test_api_responses_carry_server_timing_header():
     response = client.get("/api/invoices/?limit=10", headers=headers)
 
     assert "db;dur=" in response.headers["Server-Timing"]
+
+
+def test_search_finds_sales_by_customer_or_discount_holder_name():
+    _, client, headers, _ = _setup(1)
+    product = _product(client, headers, name="Pork", price="100.00", stock="20")
+    discounted = _invoice(client, headers, product,
+        discount_type="senior_citizen", discount_id_no="SC-7", discount_beneficiary_name="Remedios Cruz")
+
+    page = _json(client.get("/api/invoices/?limit=50&q=remedios", headers=headers), 200)
+    assert [item["id"] for item in page["items"]] == [discounted["id"]]
+
+    nobody = _json(client.get("/api/invoices/?limit=50&q=nobody-by-this-name", headers=headers), 200)
+    assert nobody["items"] == [] and nobody["total_count"] == 0

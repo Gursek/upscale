@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount } from "svelte";
+    import { onMount, untrack } from "svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
     import { auth } from "$lib/stores/auth";
@@ -137,6 +137,16 @@
         ? page.url.searchParams.get("for_supplier") ?? ""
         : "";
     let returnToSuppliers = $state(false);
+    type Period = "month" | "last_month" | "30d" | "all" | "custom";
+    const PERIODS: { value: Period; label: string }[] = [
+        { value: "month", label: "This month" },
+        { value: "last_month", label: "Last month" },
+        { value: "30d", label: "30 days" },
+        { value: "all", label: "All" },
+        { value: "custom", label: "Custom" },
+    ];
+    // A supplier's history opens on all dates; the general list on this month.
+    let period = $state<Period>(supplierFilter ? "all" : "month");
     let filters = $state({
         // A supplier's history opens on all dates; the general list on this month.
         start: supplierFilter ? "" : monthStart,
@@ -204,7 +214,7 @@
             goto("/login");
             return;
         }
-        void loadExpenses();
+        ready = true;
         void loadBranches();
         void loadLookups().then(() => {
             if (purchaseFor) openPurchase(purchaseFor);
@@ -261,19 +271,61 @@
         return params.toString();
     }
 
+    let ready = $state(false);
+    let loadSeq = 0;
+
+    // Filters apply as soon as they change.
+    $effect(() => {
+        if (!ready) return;
+        JSON.stringify(filters);
+        untrack(() => void loadExpenses());
+    });
+
+    function setPeriod(value: Period) {
+        period = value;
+        if (value === "custom") return;
+        const now = new Date();
+        if (value === "month") {
+            filters.start = monthStart;
+            filters.end = today;
+        } else if (value === "last_month") {
+            const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+            const last = new Date(now.getFullYear(), now.getMonth(), 0);
+            filters.start = isoDate(first);
+            filters.end = isoDate(last);
+        } else if (value === "30d") {
+            filters.start = isoDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29));
+            filters.end = today;
+        } else {
+            filters.start = "";
+            filters.end = "";
+        }
+    }
+
+    let periodLabel = $derived(
+        period === "month" ? "this month"
+            : period === "last_month" ? "last month"
+            : period === "30d" ? "in the last 30 days"
+            : period === "all" ? "in total"
+            : filters.start && filters.end ? `${formatDate(filters.start)} – ${formatDate(filters.end)}`
+            : "in this range"
+    );
+
     async function loadExpenses() {
+        const seq = ++loadSeq;
         loading = true;
         error = "";
         try {
             const data = await apiJson<ExpenseList>(`/expenses/?${queryString(0)}`);
+            if (seq !== loadSeq) return;
             expenses = data.items;
             summary = data.summary;
             totalCount = data.total_count;
             hasMore = data.has_more;
         } catch (e: any) {
-            error = e.message || "Could not load expenses";
+            if (seq === loadSeq) error = e.message || "Could not load expenses";
         } finally {
-            loading = false;
+            if (seq === loadSeq) loading = false;
         }
     }
 
@@ -496,8 +548,33 @@
     }
 
     let topCategories = $derived(
-        Object.entries(summary.by_category).sort((a, b) => b[1] - a[1])
+        Object.entries(summary.by_category).filter(([, total]) => total > 0).sort((a, b) => b[1] - a[1])
     );
+
+    // Literal class names so Tailwind keeps them.
+    const CATEGORY_COLORS: Record<string, { bar: string; tag: string }> = {
+        stock_purchase: { bar: "bg-blue-500", tag: "border-blue-500/30 bg-blue-500/10 text-blue-700" },
+        delivery_fee: { bar: "bg-cyan-500", tag: "border-cyan-500/30 bg-cyan-500/10 text-cyan-700" },
+        transport: { bar: "bg-amber-500", tag: "border-amber-500/30 bg-amber-500/10 text-amber-700" },
+        supplies: { bar: "bg-violet-500", tag: "border-violet-500/30 bg-violet-500/10 text-violet-700" },
+        utilities: { bar: "bg-green-500", tag: "border-green-500/30 bg-green-500/10 text-green-700" },
+        rent: { bar: "bg-rose-500", tag: "border-rose-500/30 bg-rose-500/10 text-rose-700" },
+        repairs: { bar: "bg-orange-500", tag: "border-orange-500/30 bg-orange-500/10 text-orange-700" },
+        other: { bar: "bg-slate-400", tag: "border-slate-400/40 bg-slate-400/10 text-slate-700" },
+    };
+    const FALLBACK_COLOR = { bar: "bg-slate-400", tag: "border-slate-400/40 bg-slate-400/10 text-slate-700" };
+
+    function categoryColor(category: string) {
+        return CATEGORY_COLORS[category] ?? FALLBACK_COLOR;
+    }
+
+    function percent(value: number) {
+        return summary.total > 0 ? Math.round((value / summary.total) * 100) : 0;
+    }
+
+    function toggleCategory(category: string) {
+        filters.category = filters.category === category ? "" : category;
+    }
     let selectedSupplierName = $derived(
         suppliers.find((s) => String(s.id) === filters.supplier_id)?.name
     );
@@ -520,146 +597,182 @@
     {/if}
 
     <div class="max-w-5xl mx-auto p-4 space-y-4">
-        <section class="grid gap-3 sm:grid-cols-3" aria-label="Totals">
-            <div class="bg-background rounded-xl border p-4">
-                <p class="text-xs text-muted-foreground">Total spent</p>
-                <p class="text-xl font-semibold tabular-nums">{money(summary.total)}</p>
-                <p class="text-xs text-muted-foreground">{totalCount} record{totalCount === 1 ? "" : "s"}</p>
+        <div class="flex flex-wrap items-center gap-2">
+            <div class="flex max-w-full overflow-x-auto [scrollbar-width:none]">
+                <div class="inline-flex rounded-lg border bg-background p-0.5" role="tablist" aria-label="Period">
+                    {#each PERIODS as option (option.value)}
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={period === option.value}
+                            class="h-8 whitespace-nowrap rounded-md px-3 text-sm transition-colors {period === option.value ? 'bg-primary font-semibold text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}"
+                            onclick={() => setPeriod(option.value)}
+                        >{option.label}</button>
+                    {/each}
+                </div>
             </div>
-            <div class="bg-background rounded-xl border p-4">
-                <p class="text-xs text-muted-foreground">Paid from the cash drawer</p>
-                <p class="text-xl font-semibold tabular-nums">{money(summary.by_source.drawer)}</p>
-                <p class="text-xs text-muted-foreground">Taken off the shift's expected cash</p>
-            </div>
-            <div class="bg-background rounded-xl border p-4">
-                <p class="text-xs text-muted-foreground">Paid from a separate fund</p>
-                <p class="text-xl font-semibold tabular-nums">{money(summary.by_source.separate)}</p>
-                <p class="text-xs text-muted-foreground">Petty cash, GCash, bank, check</p>
-            </div>
-        </section>
+            {#if period === "custom"}
+                <div class="flex items-center gap-1.5">
+                    <Input class="h-9 w-auto" type="date" aria-label="From" bind:value={filters.start} max={filters.end || undefined} />
+                    <span class="text-sm text-muted-foreground">to</span>
+                    <Input class="h-9 w-auto" type="date" aria-label="To" bind:value={filters.end} min={filters.start || undefined} />
+                </div>
+            {/if}
+        </div>
 
-        {#if topCategories.length}
-            <div class="flex flex-wrap gap-2" aria-label="By category">
-                {#each topCategories as [category, total]}
-                    <Badge variant="secondary" class="font-normal">
-                        {CATEGORY_LABELS[category] ?? category}: {money(total)}
-                    </Badge>
+        <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+            {#if multiBranch}
+                <select class="{selectClass} sm:w-auto" aria-label="Branch" bind:value={filters.branch_id}>
+                    <option value="">All branches</option>
+                    {#each $branchState.branches as branch}
+                        <option value={String(branch.id)}>{branch.name}</option>
+                    {/each}
+                </select>
+            {/if}
+            <select class="{selectClass} sm:w-auto" aria-label="Category" bind:value={filters.category}>
+                <option value="">All categories</option>
+                {#each Object.entries(CATEGORY_LABELS) as [value, label]}
+                    <option {value}>{label}</option>
                 {/each}
-            </div>
-        {/if}
+            </select>
+            <select class="{selectClass} sm:w-auto sm:max-w-52" aria-label="Supplier" bind:value={filters.supplier_id}>
+                <option value="">All suppliers</option>
+                {#if filters.supplier_id && !selectedSupplierName}
+                    <option value={filters.supplier_id}>Supplier #{filters.supplier_id}</option>
+                {/if}
+                {#each suppliers as supplier}
+                    <option value={String(supplier.id)}>{supplier.name}</option>
+                {/each}
+            </select>
+            <select class="{selectClass} sm:w-auto" aria-label="Paid from" bind:value={filters.paid_from}>
+                <option value="">Any source</option>
+                <option value="drawer">Cash drawer</option>
+                <option value="separate">Separate fund</option>
+            </select>
+            <select class="{selectClass} sm:w-auto" aria-label="Status" bind:value={filters.status}>
+                <option value="active">Active</option>
+                <option value="voided">Voided</option>
+                <option value="">Active and voided</option>
+            </select>
+        </div>
 
-        <form
-            class="bg-background rounded-xl border p-3 grid gap-3 sm:grid-cols-3 items-end {multiBranch ? 'lg:grid-cols-7' : 'lg:grid-cols-6'}"
-            onsubmit={(e) => { e.preventDefault(); void loadExpenses(); }}
-        >
-            <BranchSelect id="f-branch" label="Branch" allowAll bind:value={filters.branch_id} />
-            <div class="space-y-1">
-                <Label for="f-start" class="text-xs">From</Label>
-                <Input id="f-start" type="date" bind:value={filters.start} />
+        <section class="rounded-xl border bg-background p-4 space-y-3" aria-label="Where the money went">
+            <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+                <div>
+                    <p class="text-xs text-muted-foreground">Spent {periodLabel}</p>
+                    <p class="text-2xl font-semibold tabular-nums">{money(summary.total)}</p>
+                    <p class="text-xs text-muted-foreground">{totalCount} record{totalCount === 1 ? "" : "s"}{filters.status === "active" ? "" : " · totals leave voided ones out"}</p>
+                </div>
+                <dl class="flex gap-6 text-sm">
+                    <div>
+                        <dt class="text-xs text-muted-foreground">From the cash drawer</dt>
+                        <dd class="font-semibold tabular-nums">{money(summary.by_source.drawer)}</dd>
+                    </div>
+                    <div>
+                        <dt class="text-xs text-muted-foreground">From a separate fund</dt>
+                        <dd class="font-semibold tabular-nums">{money(summary.by_source.separate)}</dd>
+                    </div>
+                </dl>
             </div>
-            <div class="space-y-1">
-                <Label for="f-end" class="text-xs">To</Label>
-                <Input id="f-end" type="date" bind:value={filters.end} />
-            </div>
-            <div class="space-y-1">
-                <Label for="f-category" class="text-xs">Category</Label>
-                <select id="f-category" class={selectClass} bind:value={filters.category}>
-                    <option value="">All</option>
-                    {#each Object.entries(CATEGORY_LABELS) as [value, label]}
-                        <option {value}>{label}</option>
+            {#if topCategories.length}
+                <div class="flex h-2.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                    {#each topCategories as [category, total] (category)}
+                        <div
+                            class="h-full {categoryColor(category).bar} {filters.category && filters.category !== category ? 'opacity-30' : ''}"
+                            style="width: {(total / summary.total) * 100}%"
+                        ></div>
                     {/each}
-                </select>
-            </div>
-            <div class="space-y-1">
-                <Label for="f-supplier" class="text-xs">Supplier</Label>
-                <select id="f-supplier" class={selectClass} bind:value={filters.supplier_id}>
-                    <option value="">All</option>
-                    {#if filters.supplier_id && !selectedSupplierName}
-                        <option value={filters.supplier_id}>Supplier #{filters.supplier_id}</option>
-                    {/if}
-                    {#each suppliers as supplier}
-                        <option value={String(supplier.id)}>{supplier.name}</option>
+                </div>
+                <ul class="flex flex-wrap gap-x-1 gap-y-0.5" aria-label="By category">
+                    {#each topCategories as [category, total] (category)}
+                        <li>
+                            <button
+                                type="button"
+                                class="flex items-center gap-2 whitespace-nowrap rounded-md px-2 py-1 text-left text-sm hover:bg-muted {filters.category === category ? 'bg-muted font-medium' : ''}"
+                                aria-pressed={filters.category === category}
+                                onclick={() => toggleCategory(category)}
+                            >
+                                <span class="size-2.5 shrink-0 rounded-full {categoryColor(category).bar}"></span>
+                                <span>{CATEGORY_LABELS[category] ?? category}</span>
+                                <span class="tabular-nums text-muted-foreground">{money(total)} · {percent(total)}%</span>
+                            </button>
+                        </li>
                     {/each}
-                </select>
-            </div>
-            <div class="space-y-1">
-                <Label for="f-source" class="text-xs">Paid from</Label>
-                <select id="f-source" class={selectClass} bind:value={filters.paid_from}>
-                    <option value="">Any</option>
-                    <option value="drawer">Cash drawer</option>
-                    <option value="separate">Separate fund</option>
-                </select>
-            </div>
-            <div class="flex gap-2">
-                <select class={selectClass} bind:value={filters.status} aria-label="Status">
-                    <option value="active">Active</option>
-                    <option value="voided">Voided</option>
-                    <option value="">All</option>
-                </select>
-                <Button type="submit" size="sm" class="h-9">Apply</Button>
-            </div>
-        </form>
+                </ul>
+            {:else if !loading}
+                <p class="text-sm text-muted-foreground">Nothing spent {periodLabel}.</p>
+            {/if}
+        </section>
 
         {#if loading}
             <div class="flex items-center justify-center h-40">
                 <Loader2 class="size-6 animate-spin text-muted-foreground" />
             </div>
         {:else if expenses.length === 0}
-            <div class="flex flex-col items-center justify-center h-40 gap-2 text-muted-foreground">
+            <div class="flex flex-col items-center justify-center h-40 gap-2 rounded-xl border bg-background text-muted-foreground">
                 <ReceiptText class="size-8" />
                 <p class="text-sm">No expenses for these filters</p>
                 <Button variant="outline" size="sm" onclick={openCreate}>Record an expense</Button>
             </div>
         {:else}
-            <ul class="space-y-2" aria-label="Expenses">
-                {#each expenses as expense (expense.id)}
-                    <li>
-                        <button
-                            class="w-full bg-background rounded-xl border p-4 flex items-center gap-4 text-left hover:bg-muted/50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring
-                                {expense.status === 'voided' ? 'opacity-60 border-dashed' : ''}"
-                            onclick={() => openDetail(expense)}
-                        >
-                            <div class="bg-primary/10 rounded-full p-2 shrink-0">
-                                {#if expense.category === "stock_purchase"}
-                                    <Truck class="size-5 text-primary" />
-                                {:else}
-                                    <ReceiptText class="size-5 text-primary" />
-                                {/if}
-                            </div>
-                            <div class="flex-1 min-w-0">
-                                <p class="font-medium text-sm truncate {expense.status === 'voided' ? 'line-through' : ''}">
-                                    {CATEGORY_LABELS[expense.category] ?? expense.category}
-                                    {#if expense.supplier_name}· {expense.supplier_name}{/if}
-                                </p>
-                                <p class="text-xs text-muted-foreground truncate">
+            <div class="overflow-hidden rounded-xl border bg-background">
+                <div class="hidden grid-cols-[6.5rem_9rem_minmax(0,1fr)_7.5rem_8rem] gap-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground md:grid">
+                    <span>Date</span><span>Category</span><span>Supplier / reference</span><span>Paid from</span><span class="text-right">Amount</span>
+                </div>
+                <ul class="divide-y" aria-label="Expenses">
+                    {#each expenses as expense (expense.id)}
+                        {@const voided = expense.status === "voided"}
+                        <li>
+                            <button
+                                class="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 text-left transition-colors hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring
+                                    md:grid-cols-[6.5rem_9rem_minmax(0,1fr)_7.5rem_8rem] {voided ? 'bg-muted/30 text-muted-foreground' : ''}"
+                                onclick={() => openDetail(expense)}
+                            >
+                                <span class="row-start-2 text-xs text-muted-foreground md:row-start-auto md:text-sm md:text-foreground {voided ? 'md:text-muted-foreground' : ''}">
                                     {formatDate(expense.expense_date)}
-                                    {#if expense.reference_number}· {expense.reference_number}{/if}
-                                    {#if expense.items.length}· {expense.items.length} item{expense.items.length > 1 ? "s" : ""}{/if}
-                                    {#if expense.recorded_by}· by {expense.recorded_by}{/if}
-                                    {#if multiBranch}· {branchName($branchState, expense.branch_id)}{/if}
-                                </p>
-                            </div>
-                            <div class="flex flex-col items-end gap-1 shrink-0">
-                                <span class="font-semibold text-sm tabular-nums">{money(expense.amount)}</span>
-                                <span class="flex items-center gap-1">
-                                    {#if expense.has_receipt}
-                                        <ImageIcon class="size-3.5 text-muted-foreground" aria-label="Has receipt" />
-                                    {/if}
-                                    {#if expense.status === "voided"}
-                                        <Badge variant="destructive" class="text-[10px]">Voided</Badge>
-                                    {:else if expense.paid_from === "drawer"}
-                                        <Badge variant="outline" class="text-[10px]">Drawer</Badge>
-                                    {:else}
-                                        <Badge variant="secondary" class="text-[10px]">
-                                            {METHOD_LABELS[expense.payment_method] ?? expense.payment_method}
-                                        </Badge>
-                                    {/if}
                                 </span>
-                            </div>
-                        </button>
-                    </li>
-                {/each}
-            </ul>
+                                <span class="row-start-1 col-start-1 md:row-start-auto md:col-start-auto">
+                                    <span class="inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium {categoryColor(expense.category).tag} {voided ? 'opacity-60' : ''}">
+                                        {#if expense.category === "stock_purchase"}<Truck class="size-3 shrink-0" />{/if}
+                                        <span class="truncate">{CATEGORY_LABELS[expense.category] ?? expense.category}</span>
+                                    </span>
+                                </span>
+                                <span class="col-span-2 row-start-3 min-w-0 md:col-span-1 md:row-start-auto">
+                                    <span class="block truncate text-sm {voided ? 'line-through' : ''}">
+                                        {[expense.supplier_name, expense.reference_number].filter(Boolean).join(" · ") || expense.description || "—"}
+                                    </span>
+                                    <span class="block truncate text-xs text-muted-foreground">
+                                        {[
+                                            expense.items.length ? `${expense.items.length} item${expense.items.length > 1 ? "s" : ""}` : "",
+                                            expense.recorded_by ? `by ${expense.recorded_by}` : "",
+                                            multiBranch ? branchName($branchState, expense.branch_id) : "",
+                                        ].filter(Boolean).join(" · ")}
+                                    </span>
+                                </span>
+                                <span class="hidden items-center gap-1.5 text-sm md:flex">
+                                    {#if voided}
+                                        <Badge variant="destructive" class="text-[10px]">Voided</Badge>
+                                    {:else}
+                                        {expense.paid_from === "drawer" ? "Drawer" : METHOD_LABELS[expense.payment_method] ?? expense.payment_method}
+                                    {/if}
+                                    {#if expense.has_receipt}<ImageIcon class="size-3.5 text-muted-foreground" aria-label="Has receipt" />{/if}
+                                </span>
+                                <span class="col-start-2 row-span-2 row-start-1 flex flex-col items-end gap-0.5 md:col-start-auto md:row-span-1 md:row-start-auto">
+                                    <span class="font-semibold text-sm tabular-nums {voided ? 'line-through' : ''}">{money(expense.amount)}</span>
+                                    <span class="flex items-center gap-1 text-xs text-muted-foreground md:hidden">
+                                        {#if voided}
+                                            <Badge variant="destructive" class="text-[10px]">Voided</Badge>
+                                        {:else}
+                                            {expense.paid_from === "drawer" ? "Drawer" : METHOD_LABELS[expense.payment_method] ?? expense.payment_method}
+                                        {/if}
+                                        {#if expense.has_receipt}<ImageIcon class="size-3.5" aria-label="Has receipt" />{/if}
+                                    </span>
+                                </span>
+                            </button>
+                        </li>
+                    {/each}
+                </ul>
+            </div>
             {#if hasMore}
                 <div class="flex justify-center">
                     <Button variant="outline" size="sm" onclick={loadMore} disabled={loadingMore}>

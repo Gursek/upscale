@@ -12,13 +12,14 @@
     import * as Select from "$lib/components/ui/select";
     import * as Dialog from "$lib/components/ui/dialog";
     import * as AlertDialog from "$lib/components/ui/alert-dialog";
+    import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
     import PageHeader from "$lib/components/PageHeader.svelte";
     import { can } from "$lib/permissions";
     import {
         Plus, Pencil, Archive, RotateCcw, Trash2,
         Loader2, Package, AlertTriangle,
         Search, PackagePlus, PackageMinus, SlidersHorizontal, History, ImagePlus,
-        ChevronLeft, ChevronRight, X
+        ChevronLeft, ChevronRight, X, Ellipsis
     } from "lucide-svelte";
 
     interface HistoryEntry {
@@ -49,7 +50,6 @@
     let activeTab = $state<"active" | "archived" | "history">("active");
     let categoryFilter = $state("all");
     let stockFilter = $state("all");
-    let pricingFilter = $state("all");
     let sortBy = $state("name_asc");
     let currentPage = $state(1);
     const productsPerPage = 25;
@@ -116,9 +116,10 @@
                 (product.sku ?? "").toLowerCase().includes(query) ||
                 (product.cut_type ?? "").toLowerCase().includes(query);
             const matchesCategory = categoryFilter === "all" || product.category === categoryFilter;
-            const matchesStock = stockFilter === "all" || stockStatus(product) === stockFilter;
-            const matchesPricing = pricingFilter === "all" || product.pricing_type === pricingFilter;
-            return matchesSearch && matchesCategory && matchesStock && matchesPricing;
+            const status = stockStatus(product);
+            const matchesStock = stockFilter === "all" || status === stockFilter ||
+                (stockFilter === "attention" && status !== "in");
+            return matchesSearch && matchesCategory && matchesStock;
         });
 
         return result.sort((a, b) => {
@@ -141,18 +142,31 @@
     let pageStart = $derived(filteredProducts.length === 0 ? 0 : (currentPage - 1) * productsPerPage + 1);
     let pageEnd = $derived(Math.min(currentPage * productsPerPage, filteredProducts.length));
     let lowStockCount = $derived(products.filter((product) => stockStatus(product) === "low").length);
+    let outOfStockCount = $derived(products.filter((product) => stockStatus(product) === "out").length);
     let hasActiveFilters = $derived(
         categoryFilter !== "all" ||
         stockFilter !== "all" ||
-        pricingFilter !== "all" ||
         searchQuery.trim() !== ""
     );
+
+    // How full the bar is: the low alert sits at a third, so a product
+    // three times over its alert level shows a full bar.
+    function stockFill(product: any): number | null {
+        const threshold = Number(product.low_stock_threshold);
+        if (!(threshold > 0)) return null;
+        return Math.max(0, Math.min(1, Number(product.stock_quantity) / (threshold * 3)));
+    }
+
+    const stockTone: Record<string, string> = {
+        out: "bg-destructive",
+        low: "bg-amber-500",
+        in: "bg-emerald-600",
+    };
 
     $effect(() => {
         searchQuery;
         categoryFilter;
         stockFilter;
-        pricingFilter;
         sortBy;
         currentPage = 1;
     });
@@ -173,11 +187,14 @@
         searchQuery = "";
         categoryFilter = "all";
         stockFilter = "all";
-        pricingFilter = "all";
     }
 
-    function toggleLowStockFilter() {
-        stockFilter = stockFilter === "low" ? "all" : "low";
+    function productMeta(product: any, withCategory: boolean) {
+        return [
+            withCategory ? categoryLabels[product.category] ?? product.category : "",
+            product.cut_type ?? "",
+            product.sku ? `SKU ${product.sku}` : "",
+        ].filter(Boolean).join(" · ");
     }
 
     function formatUpdated(value: string | null | undefined) {
@@ -515,35 +532,58 @@
 <svelte:head><title>Inventory · UpScale POS</title></svelte:head>
 
 {#snippet productActions(product: any)}
-                                    {#if can($auth, "inventory")}
-                                    <Button variant="ghost" size="icon" class="size-10"
-                                        aria-label="Restock {product.name}"
-                                        onclick={() => openRestockDialog(product)}>
-                                        <PackagePlus class="size-4" />
-                                    </Button>
-                                    <Button variant="ghost" size="icon" class="size-10"
-                                        aria-label="Deduct stock for {product.name}"
-                                        onclick={() => openAdjustDialog(product, "deduct")}>
-                                        <PackageMinus class="size-4" />
-                                    </Button>
-                                    <Button variant="ghost" size="icon" class="size-10"
-                                        aria-label="Adjust stock for {product.name}"
-                                        onclick={() => openAdjustDialog(product)}>
-                                        <SlidersHorizontal class="size-4" />
-                                    </Button>
-                                    {/if}
-                                    {#if can($auth, "products")}
-                                    <Button variant="ghost" size="icon" class="size-10"
-                                        aria-label="Edit {product.name}"
-                                        onclick={() => openEditDialog(product)}>
-                                        <Pencil class="size-4" />
-                                    </Button>
-                                    <Button variant="ghost" size="icon" class="size-10"
-                                        aria-label="Archive {product.name}"
-                                        onclick={() => { selectedProduct = product; archiveDialogOpen = true; }}>
-                                        <Archive class="size-4" />
-                                    </Button>
-                                    {/if}
+    {@const canStock = can($auth, "inventory")}
+    {@const canEdit = can($auth, "products")}
+    {#if canStock}
+        <Button variant="outline" size="sm" class="h-9" aria-label="Restock {product.name}" onclick={() => openRestockDialog(product)}>
+            <PackagePlus class="size-4" /> Restock
+        </Button>
+    {/if}
+    {#if canStock || canEdit}
+        <DropdownMenu.Root>
+            <DropdownMenu.Trigger>
+                {#snippet child({ props })}
+                    <Button {...props} variant="ghost" size="icon" class="size-9" aria-label="More actions for {product.name}">
+                        <Ellipsis class="size-4" />
+                    </Button>
+                {/snippet}
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Content>
+                {#if canStock}
+                    <DropdownMenu.Item onSelect={() => openAdjustDialog(product, "deduct")}><PackageMinus /> Deduct stock</DropdownMenu.Item>
+                    <DropdownMenu.Item onSelect={() => openAdjustDialog(product)}><SlidersHorizontal /> Adjust stock</DropdownMenu.Item>
+                {/if}
+                {#if canStock && canEdit}<DropdownMenu.Separator />{/if}
+                {#if canEdit}
+                    <DropdownMenu.Item onSelect={() => openEditDialog(product)}><Pencil /> Edit product</DropdownMenu.Item>
+                    <DropdownMenu.Item variant="destructive" onSelect={() => { selectedProduct = product; archiveDialogOpen = true; }}><Archive /> Archive</DropdownMenu.Item>
+                {/if}
+            </DropdownMenu.Content>
+        </DropdownMenu.Root>
+    {/if}
+{/snippet}
+
+{#snippet stockCell(product: any)}
+    {@const status = stockStatus(product)}
+    {@const fill = stockFill(product)}
+    <div class="min-w-0">
+        <div class="flex items-center gap-2">
+            <span class="whitespace-nowrap text-sm font-semibold tabular-nums {status === 'out' ? 'text-destructive' : ''}">{formatStock(product.stock_quantity, product.unit)}</span>
+            {#if status === "out"}
+                <Badge variant="destructive" class="text-[11px]">Out</Badge>
+            {:else if status === "low"}
+                <Badge variant="outline" class="gap-1 border-amber-500/50 bg-amber-500/10 text-[11px] text-amber-800"><AlertTriangle class="size-3" /> Low</Badge>
+            {/if}
+        </div>
+        {#if fill != null}
+            <div class="mt-1.5 h-1.5 w-full max-w-48 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                <div class="h-full rounded-full {stockTone[status]}" style="width: {Math.max(fill * 100, status === 'out' ? 0 : 4)}%"></div>
+            </div>
+            <p class="mt-1 text-[11px] text-muted-foreground">Low alert at {formatStock(product.low_stock_threshold, product.unit)}</p>
+        {:else}
+            <p class="mt-1 text-[11px] text-muted-foreground">No low alert set</p>
+        {/if}
+    </div>
 {/snippet}
 
 <div class="min-h-app bg-muted/30">
@@ -567,146 +607,90 @@
 
     <div class="mx-auto max-w-7xl space-y-4 p-3 sm:p-4">
 
-        <!-- Tabs -->
-        <div class="overflow-x-auto">
-            <div class="flex min-w-max rounded-md border bg-background text-sm">
-                <button
-                    onclick={() => switchTab("active")}
-                    class="min-h-11 px-4 py-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring
-                        {activeTab === 'active' ? 'bg-primary text-primary-foreground' : 'bg-background hover:bg-muted'}"
-                    aria-pressed={activeTab === "active"}
-                >
-                    Active ({products.length})
-                </button>
-                <button
-                    onclick={() => switchTab("archived")}
-                    class="min-h-11 border-l px-4 py-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring
-                        {activeTab === 'archived' ? 'bg-primary text-primary-foreground' : 'bg-background hover:bg-muted'}"
-                    aria-pressed={activeTab === "archived"}
-                >
-                    Archived ({archivedProducts.length})
-                </button>
-                <button
-                    onclick={() => switchTab("history")}
-                    class="min-h-11 border-l px-4 py-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring
-                        {activeTab === 'history' ? 'bg-primary text-primary-foreground' : 'bg-background hover:bg-muted'}"
-                    aria-pressed={activeTab === "history"}
-                >
-                    History
-                </button>
+        <div class="flex flex-wrap items-center gap-2">
+            <div class="flex rounded-lg border bg-background p-0.5" role="group" aria-label="Show">
+                {#each [["active", `Active (${products.length})`], ["archived", `Archived (${archivedProducts.length})`], ["history", "History"]] as [value, label]}
+                    <button
+                        class="h-8 shrink-0 rounded-md px-3 text-sm whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring
+                            {activeTab === value ? 'bg-primary font-semibold text-primary-foreground' : 'text-foreground/80 hover:bg-muted'}"
+                        aria-pressed={activeTab === value}
+                        onclick={() => switchTab(value as typeof activeTab)}
+                    >{label}</button>
+                {/each}
             </div>
+            {#if activeTab === "active" && (lowStockCount > 0 || outOfStockCount > 0)}
+                <button
+                    class="flex h-9 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 text-sm text-amber-900 hover:bg-amber-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring
+                        {stockFilter === 'attention' ? 'border-amber-600 font-semibold ring-1 ring-amber-600' : ''}"
+                    onclick={() => { stockFilter = stockFilter === "attention" ? "all" : "attention"; }}
+                    aria-pressed={stockFilter === "attention"}
+                >
+                    <AlertTriangle class="size-4" />
+                    {[lowStockCount > 0 ? `${lowStockCount} running low` : "", outOfStockCount > 0 ? `${outOfStockCount} out of stock` : ""].filter(Boolean).join(" · ")}
+                </button>
+            {/if}
         </div>
 
         {#if activeTab === "active"}
-            <section class="rounded-xl border bg-background p-3 shadow-sm" aria-label="Inventory filters">
-                <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(16rem,1fr)_repeat(4,minmax(9rem,auto))]">
-                    <div class="relative">
-                        <Search class="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                        <Input
-                            placeholder="Search name, SKU, or cut type"
-                            bind:value={searchQuery}
-                            class="h-11 pl-9"
-                            aria-label="Search products by name, SKU, or cut type"
-                        />
-                    </div>
-
-                    <Select.Root type="single" bind:value={categoryFilter}>
-                        <Select.Trigger class="h-11 w-full" aria-label="Filter by category">
-                            <span data-slot="select-value">
-                                {categoryFilter === "all" ? "All categories" : categoryLabels[categoryFilter] ?? categoryFilter}
-                            </span>
-                        </Select.Trigger>
-                        <Select.Content>
-                            <Select.Item value="all">All categories</Select.Item>
-                            {#each availableCategories as category}
-                                <Select.Item value={category}>{categoryLabels[category] ?? category}</Select.Item>
-                            {/each}
-                        </Select.Content>
-                    </Select.Root>
-
-                    <Select.Root type="single" bind:value={stockFilter}>
-                        <Select.Trigger class="h-11 w-full" aria-label="Filter by stock status">
-                            <span data-slot="select-value">
-                                {stockFilter === "all" ? "All stock" :
-                                    stockFilter === "in" ? "In stock" :
-                                    stockFilter === "low" ? "Low stock" : "Out of stock"}
-                            </span>
-                        </Select.Trigger>
-                        <Select.Content>
-                            <Select.Item value="all">All stock</Select.Item>
-                            <Select.Item value="in">In stock</Select.Item>
-                            <Select.Item value="low">Low stock</Select.Item>
-                            <Select.Item value="out">Out of stock</Select.Item>
-                        </Select.Content>
-                    </Select.Root>
-
-                    <Select.Root type="single" bind:value={pricingFilter}>
-                        <Select.Trigger class="h-11 w-full" aria-label="Filter by pricing type">
-                            <span data-slot="select-value">
-                                {pricingFilter === "all" ? "All pricing" :
-                                    pricingFilter === "per_kg" ? "Per kilogram" : "Fixed price"}
-                            </span>
-                        </Select.Trigger>
-                        <Select.Content>
-                            <Select.Item value="all">All pricing</Select.Item>
-                            <Select.Item value="per_kg">Per kilogram</Select.Item>
-                            <Select.Item value="fixed">Fixed price</Select.Item>
-                        </Select.Content>
-                    </Select.Root>
-
-                    <Select.Root type="single" bind:value={sortBy}>
-                        <Select.Trigger class="h-11 w-full" aria-label="Sort products">
-                            <span data-slot="select-value">
-                                {sortBy === "name_asc" ? "Name A-Z" :
-                                    sortBy === "name_desc" ? "Name Z-A" :
-                                    sortBy === "stock_asc" ? "Stock: low first" :
-                                    sortBy === "stock_desc" ? "Stock: high first" :
-                                    sortBy === "price_asc" ? "Price: low first" :
-                                    sortBy === "price_desc" ? "Price: high first" : "Recently updated"}
-                            </span>
-                        </Select.Trigger>
-                        <Select.Content>
-                            <Select.Item value="name_asc">Name A-Z</Select.Item>
-                            <Select.Item value="name_desc">Name Z-A</Select.Item>
-                            <Select.Item value="stock_asc">Stock: low first</Select.Item>
-                            <Select.Item value="stock_desc">Stock: high first</Select.Item>
-                            <Select.Item value="price_asc">Price: low first</Select.Item>
-                            <Select.Item value="price_desc">Price: high first</Select.Item>
-                            <Select.Item value="updated_desc">Recently updated</Select.Item>
-                        </Select.Content>
-                    </Select.Root>
+            <div class="flex flex-wrap items-center gap-2" role="search" aria-label="Find products">
+                <div class="relative min-w-56 flex-1">
+                    <Search class="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input placeholder="Search name, SKU or cut" bind:value={searchQuery} class="h-9 pl-9" aria-label="Search products by name, SKU, or cut type" />
                 </div>
-
-                <div class="mt-3 flex flex-wrap items-center gap-2">
-                    <Button
-                        type="button"
-                        variant={stockFilter === "low" ? "default" : "outline"}
-                        class="h-10"
-                        onclick={toggleLowStockFilter}
-                        aria-pressed={stockFilter === "low"}
-                    >
-                        <AlertTriangle class="mr-2 size-4" />
-                        Low stock ({lowStockCount})
-                    </Button>
-                    {#if hasActiveFilters}
-                        <Button type="button" variant="ghost" class="h-10" onclick={clearFilters}>
-                            <X class="mr-2 size-4" /> Clear filters
-                        </Button>
-                    {/if}
-                    <p class="ml-auto text-xs text-muted-foreground">
-                        {filteredProducts.length} of {products.length} products
-                    </p>
-                </div>
-            </section>
+                <Select.Root type="single" bind:value={categoryFilter}>
+                    <Select.Trigger class="h-9 w-40" aria-label="Filter by category">
+                        <span data-slot="select-value">{categoryFilter === "all" ? "All categories" : categoryLabels[categoryFilter] ?? categoryFilter}</span>
+                    </Select.Trigger>
+                    <Select.Content>
+                        <Select.Item value="all">All categories</Select.Item>
+                        {#each availableCategories as category}
+                            <Select.Item value={category}>{categoryLabels[category] ?? category}</Select.Item>
+                        {/each}
+                    </Select.Content>
+                </Select.Root>
+                <Select.Root type="single" bind:value={stockFilter}>
+                    <Select.Trigger class="h-9 w-40" aria-label="Filter by stock status">
+                        <span data-slot="select-value">
+                            {stockFilter === "all" ? "All stock" : stockFilter === "in" ? "In stock" : stockFilter === "low" ? "Running low" : stockFilter === "attention" ? "Low or out" : "Out of stock"}
+                        </span>
+                    </Select.Trigger>
+                    <Select.Content>
+                        <Select.Item value="all">All stock</Select.Item>
+                        <Select.Item value="attention">Low or out ({lowStockCount + outOfStockCount})</Select.Item>
+                        <Select.Item value="low">Running low ({lowStockCount})</Select.Item>
+                        <Select.Item value="out">Out of stock ({outOfStockCount})</Select.Item>
+                        <Select.Item value="in">In stock</Select.Item>
+                    </Select.Content>
+                </Select.Root>
+                <Select.Root type="single" bind:value={sortBy}>
+                    <Select.Trigger class="h-9 w-44" aria-label="Sort products">
+                        <span data-slot="select-value">
+                            {sortBy === "name_asc" ? "Name A-Z" :
+                                sortBy === "name_desc" ? "Name Z-A" :
+                                sortBy === "stock_asc" ? "Stock: low first" :
+                                sortBy === "stock_desc" ? "Stock: high first" :
+                                sortBy === "price_asc" ? "Price: low first" :
+                                sortBy === "price_desc" ? "Price: high first" : "Recently updated"}
+                        </span>
+                    </Select.Trigger>
+                    <Select.Content>
+                        <Select.Item value="name_asc">Name A-Z</Select.Item>
+                        <Select.Item value="name_desc">Name Z-A</Select.Item>
+                        <Select.Item value="stock_asc">Stock: low first</Select.Item>
+                        <Select.Item value="stock_desc">Stock: high first</Select.Item>
+                        <Select.Item value="price_asc">Price: low first</Select.Item>
+                        <Select.Item value="price_desc">Price: high first</Select.Item>
+                        <Select.Item value="updated_desc">Recently updated</Select.Item>
+                    </Select.Content>
+                </Select.Root>
+                {#if hasActiveFilters}
+                    <Button type="button" variant="ghost" class="h-9" onclick={clearFilters}><X class="size-4" /> Clear</Button>
+                {/if}
+            </div>
         {:else if activeTab === "archived"}
             <div class="relative max-w-md">
                 <Search class="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                    placeholder="Search archived products"
-                    bind:value={searchQuery}
-                    class="h-11 pl-9"
-                    aria-label="Search archived products"
-                />
+                <Input placeholder="Search archived products" bind:value={searchQuery} class="h-9 pl-9" aria-label="Search archived products" />
             </div>
         {/if}
 
@@ -731,104 +715,41 @@
                     </div>
                 {:else}
                     <div class="overflow-hidden rounded-xl border bg-background shadow-sm">
-                        <ul class="divide-y lg:hidden" aria-label="Active products">
+                        <div class="hidden grid-cols-[minmax(0,1.6fr)_7rem_7rem_minmax(11rem,1fr)_11rem] gap-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground lg:grid">
+                            <span>Product</span><span>Category</span><span>Price</span><span>Stock</span><span class="sr-only">Actions</span>
+                        </div>
+                        <ul class="divide-y" aria-label="Active products">
                             {#each paginatedProducts as product (product.id)}
-                                <li class="space-y-3 px-4 py-3">
-                                    <div class="flex items-start gap-3">
-                                        <div class="size-12 rounded-lg bg-muted overflow-hidden flex items-center justify-center text-2xl shrink-0">
+                                {@const status = stockStatus(product)}
+                                <li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3 px-4 py-3
+                                    lg:grid-cols-[minmax(0,1.6fr)_7rem_7rem_minmax(11rem,1fr)_11rem] lg:gap-4
+                                    {status === 'out' ? 'bg-destructive/[0.03]' : ''}">
+                                    <div class="flex min-w-0 items-center gap-3">
+                                        <div class="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted text-2xl">
                                             {#if productImageUrl(product.image_url)}
                                                 <img src={productImageUrl(product.image_url)} alt="" class="size-full object-cover" />
                                             {:else}
                                                 {categoryEmoji[product.category] ?? "📦"}
                                             {/if}
                                         </div>
-                                        <div class="min-w-0 flex-1">
-                                            <p class="font-medium text-sm">{product.name}</p>
-                                            <p class="text-xs text-muted-foreground">
-                                                {categoryLabels[product.category] ?? product.category}{product.cut_type ? ` · ${product.cut_type}` : ""}{product.sku ? ` · SKU ${product.sku}` : ""}
+                                        <div class="min-w-0">
+                                            <p class="truncate text-sm font-medium">{product.name}</p>
+                                            <p class="truncate text-xs text-muted-foreground">
+                                                <span class="lg:hidden">{productMeta(product, true)}</span><span class="hidden lg:inline">{productMeta(product, false)}</span>
                                             </p>
-                                        </div>
-                                        <div class="text-right">
-                                            <p class="whitespace-nowrap text-sm font-semibold">{peso(Number(product.price))}</p>
-                                            <p class="text-xs text-muted-foreground">{product.pricing_type === "per_kg" ? "per kg" : product.unit === "pcs" ? "each" : `per ${product.unit}`}</p>
+                                            <p class="hidden text-[11px] text-muted-foreground lg:block">Updated {formatUpdated(product.updated_at)}</p>
                                         </div>
                                     </div>
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <div class="flex items-center gap-2 text-sm">
-                                            <span class="font-semibold">{formatStock(product.stock_quantity, product.unit)}</span>
-                                            {#if stockStatus(product) === "out"}
-                                                <Badge variant="destructive">Out</Badge>
-                                            {:else if stockStatus(product) === "low"}
-                                                <Badge variant="destructive" class="gap-1"><AlertTriangle class="size-3" /> Low</Badge>
-                                            {/if}
-                                        </div>
-                                        <div class="flex items-center gap-1">
-                                            {@render productActions(product)}
-                                        </div>
+                                    <div class="hidden lg:block"><Badge variant="outline">{categoryLabels[product.category] ?? product.category}</Badge></div>
+                                    <div class="text-right lg:text-left">
+                                        <p class="whitespace-nowrap text-sm font-semibold tabular-nums">{peso(Number(product.price))}</p>
+                                        <p class="text-xs text-muted-foreground">{product.pricing_type === "per_kg" ? "per kg" : product.unit === "pcs" ? "each" : `per ${product.unit}`}</p>
                                     </div>
+                                    <div class="min-w-0">{@render stockCell(product)}</div>
+                                    <div class="flex items-center justify-end gap-1">{@render productActions(product)}</div>
                                 </li>
                             {/each}
                         </ul>
-                        <div class="hidden overflow-x-auto lg:block">
-                            <div class="grid min-w-[960px] grid-cols-[minmax(260px,1.4fr)_110px_110px_130px_120px_110px_260px] gap-3 border-b bg-muted/50 px-4 py-3 text-xs font-medium text-muted-foreground">
-                                <span>Product</span>
-                                <span>Category</span>
-                                <span>Pricing</span>
-                                <span>Stock</span>
-                                <span>Low alert</span>
-                                <span>Price</span>
-                                <span class="text-right">Actions</span>
-                            </div>
-                            <div class="min-w-[960px] divide-y" role="list" aria-label="Active products">
-                        {#each paginatedProducts as product (product.id)}
-                            <div role="listitem"
-                                class="grid grid-cols-[minmax(260px,1.4fr)_110px_110px_130px_120px_110px_260px] items-center gap-3 bg-background px-4 py-3">
-                                <div class="flex min-w-0 items-center gap-3">
-                                <div class="size-12 rounded-lg bg-muted overflow-hidden flex items-center justify-center text-2xl shrink-0">
-                                    {#if productImageUrl(product.image_url)}
-                                        <img src={productImageUrl(product.image_url)} alt="" class="size-full object-cover" />
-                                    {:else}
-                                        {categoryEmoji[product.category] ?? "📦"}
-                                    {/if}
-                                </div>
-                                <div class="flex-1 min-w-0">
-                                    <div class="flex items-center gap-2 flex-wrap">
-                                        <p class="font-medium text-sm">{product.name}</p>
-                                        {#if product.cut_type}
-                                            <span class="text-muted-foreground text-xs">({product.cut_type})</span>
-                                        {/if}
-                                    </div>
-                                    <div class="flex items-center gap-3 mt-1 text-xs text-muted-foreground">
-                                        {#if product.sku}
-                                            <span>SKU: {product.sku}</span>
-                                        {/if}
-                                    </div>
-                                    <p class="mt-0.5 text-[11px] text-muted-foreground">Updated {formatUpdated(product.updated_at)}</p>
-                                </div>
-                                </div>
-                                <div>
-                                    <Badge variant="outline">{categoryLabels[product.category] ?? product.category}</Badge>
-                                </div>
-                                <p class="text-sm">{product.pricing_type === "per_kg" ? "Per kg" : "Fixed"}</p>
-                                <div class="space-y-1">
-                                    <p class="whitespace-nowrap text-sm font-semibold">{formatStock(product.stock_quantity, product.unit)}</p>
-                                    {#if stockStatus(product) === "out"}
-                                        <Badge variant="destructive">Out</Badge>
-                                    {:else if stockStatus(product) === "low"}
-                                        <Badge variant="destructive" class="gap-1"><AlertTriangle class="size-3" /> Low</Badge>
-                                    {:else}
-                                        <Badge variant="secondary">In stock</Badge>
-                                    {/if}
-                                </div>
-                                <p class="whitespace-nowrap text-sm {Number(product.low_stock_threshold) > 0 ? '' : 'text-muted-foreground'}">{formatAlert(product.low_stock_threshold, product.unit)}</p>
-                                <p class="whitespace-nowrap text-sm font-medium">{peso(Number(product.price))}</p>
-                                <div class="flex items-center justify-end gap-1 shrink-0">
-                                    {@render productActions(product)}
-                                </div>
-                            </div>
-                        {/each}
-                            </div>
-                        </div>
                         <div class="flex flex-col gap-3 border-t px-3 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
                             <p class="text-muted-foreground">
                                 Showing {pageStart}-{pageEnd} of {filteredProducts.length}

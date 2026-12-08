@@ -638,6 +638,41 @@ def get_current_user():
     return jsonify(_user_to_dict(user, current_membership())), 200
 
 
+DISPLAY_NAME_MAX = 150
+
+
+@auth_bp.route("/me/profile", methods=["PUT"])
+@jwt_required()
+def update_own_profile():
+    """Anyone signed in may set the name shown on their shifts, sales and log entries."""
+    identity = db.session.get(User, int(get_jwt_identity()))
+    membership = current_membership()
+    data = request.get_json() or {}
+
+    name = " ".join(str(data.get("display_name") or "").split())
+    if not name:
+        return jsonify({"error": "Name is required"}), 400
+    if len(name) > DISPLAY_NAME_MAX:
+        return jsonify({"error": f"Name must be {DISPLAY_NAME_MAX} characters or fewer"}), 400
+
+    before = identity.actor_label
+    if name != identity.display_name:
+        identity.display_name = name
+        business = business_account_for(membership.organization_id) if membership else identity
+        add_audit_event(
+            user_id=business.id,
+            entity_type="user",
+            entity_id=identity.id,
+            action="update_profile",
+            actor=identity.actor_label,
+            before={"display_name": before},
+            after={"display_name": name},
+        )
+        db.session.commit()
+
+    return jsonify(_user_to_dict(identity, membership)), 200
+
+
 @auth_bp.route("/me", methods=["PUT"])
 @jwt_required()
 @permission_required("settings.manage")

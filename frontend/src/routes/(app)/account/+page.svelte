@@ -7,7 +7,7 @@
     import { Input } from "$lib/components/ui/input";
     import { Label } from "$lib/components/ui/label";
     import PageHeader from "$lib/components/PageHeader.svelte";
-    import { KeyRound, Loader2, LogOut } from "lucide-svelte";
+    import { KeyRound, Loader2, LogOut, UserRound } from "lucide-svelte";
 
     let currentPassword = $state("");
     let newPassword = $state("");
@@ -17,6 +17,45 @@
     let message = $state("");
 
     let mustChange = $derived(Boolean($auth?.must_change_password));
+
+    // Without a name of their own, people show up as their email or username.
+    let nameIsSet = $derived(
+        Boolean($auth?.display_name) && $auth?.display_name !== $auth?.email && $auth?.display_name !== $auth?.username
+    );
+    let displayName = $state("");
+    let nameLoadedFor = $state<number | null>(null);
+    let savingName = $state(false);
+    let nameError = $state("");
+    let nameMessage = $state("");
+
+    $effect(() => {
+        if ($auth && nameLoadedFor !== $auth.id) {
+            nameLoadedFor = $auth.id;
+            displayName = nameIsSet ? $auth.display_name : "";
+        }
+    });
+
+    let trimmedName = $derived(displayName.trim().replace(/\s+/g, " "));
+    let nameChanged = $derived(trimmedName !== (nameIsSet ? $auth?.display_name : ""));
+
+    async function saveName() {
+        nameError = "";
+        nameMessage = "";
+        savingName = true;
+        try {
+            const user = await apiJson<any>("/auth/me/profile", {
+                method: "PUT",
+                body: JSON.stringify({ display_name: trimmedName }),
+            });
+            auth.set(user);
+            displayName = user.display_name;
+            nameMessage = "Name saved";
+        } catch (e: any) {
+            nameError = e.message;
+        } finally {
+            savingName = false;
+        }
+    }
     let mismatch = $derived(confirmPassword.length > 0 && newPassword !== confirmPassword);
 
     async function changePassword() {
@@ -78,6 +117,38 @@
                 · {$auth?.context?.organization_name}
             </p>
         </section>
+
+        <form
+            class="bg-background rounded-xl border p-4 space-y-3"
+            aria-labelledby="name-heading"
+            onsubmit={(event) => { event.preventDefault(); void saveName(); }}
+        >
+            <h2 id="name-heading" class="font-semibold text-sm flex items-center gap-2">
+                <UserRound class="size-4" /> Your name
+            </h2>
+            <div class="space-y-1">
+                <Label for="display-name">Display name</Label>
+                <Input
+                    id="display-name"
+                    autocomplete="name"
+                    maxlength={150}
+                    placeholder="e.g. Nena Cruz"
+                    bind:value={displayName}
+                    aria-describedby="display-name-help"
+                />
+                <p id="display-name-help" class="text-xs text-muted-foreground">
+                    {nameIsSet
+                        ? "Shown on your shifts, sales and the activity log."
+                        : "Add your name so staff see it instead of your email on shifts, sales and the activity log."}
+                </p>
+            </div>
+            {#if nameError}<p class="text-sm text-destructive" role="alert">{nameError}</p>{/if}
+            {#if nameMessage}<p class="text-sm text-green-700" role="status">{nameMessage}</p>{/if}
+            <Button type="submit" class="w-full" disabled={savingName || !trimmedName || !nameChanged}>
+                {#if savingName}<Loader2 class="size-4 mr-1 animate-spin" />{/if}
+                Save name
+            </Button>
+        </form>
 
         <form
             class="bg-background rounded-xl border p-4 space-y-3"

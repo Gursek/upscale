@@ -39,7 +39,10 @@ export default defineConfig({
 						// changes, since a new picture always gets a new file name.
 						// Only successful responses are kept, so an expired or
 						// refused link is never cached. Cleared at sign-out.
-						urlPattern: /\/storage\/v1\/object\/sign\//,
+						// Pictures come from Supabase, another site: Workbox only
+						// applies a pattern to another site's addresses if it
+						// matches from the start, so this one must name the scheme.
+						urlPattern: /^https?:\/\/[^/]+\/storage\/v1\/object\/sign\//,
 						handler: 'CacheFirst',
 						options: {
 							cacheName: 'upscale-product-pictures',

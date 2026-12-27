@@ -64,6 +64,8 @@ function queuedInvoiceMetadata(body: BodyInit | null | undefined, token: string 
 }
 
 function clearTokensAndRedirect() {
+    forgetSharedReads();
+    notifySignedOut();
     localStorage.removeItem("access_token");
     localStorage.removeItem("refresh_token");
     void clearSnapshots().finally(() => {
@@ -196,6 +198,17 @@ const forgetListeners = new Set<() => void>();
 export function forgetSharedReads() {
     sharedReads.clear();
     for (const listener of forgetListeners) listener();
+}
+
+const signOutListeners = new Set<() => void>();
+
+/** Run ``listener`` when this device signs out, to drop what it saved. */
+export function onSignedOut(listener: () => void) {
+    signOutListeners.add(listener);
+}
+
+export function notifySignedOut() {
+    for (const listener of signOutListeners) listener();
 }
 
 /** Run ``listener`` whenever shared reads are cleared (data changed, sign-out). */

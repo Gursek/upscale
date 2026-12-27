@@ -1,6 +1,6 @@
 import { writable, derived } from "svelte/store";
 import { clearSnapshots } from "$lib/device-snapshot";
-import { forgetSharedReads } from "$lib/api";
+import { forgetSharedReads, notifySignedOut } from "$lib/api";
 
 export type Role = "owner" | "manager" | "cashier" | "stock_counter" | "auditor";
 
@@ -44,6 +44,7 @@ function createAuthStore() {
         },
         logout() {
             forgetSharedReads();
+            notifySignedOut();
             localStorage.removeItem("access_token");
             localStorage.removeItem("refresh_token");
             void clearSnapshots();

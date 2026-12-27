@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { invoiceNumber, peso } from "$lib/format";
+    import { dateOnly, invoiceNumber, peso } from "$lib/format";
     import { onMount } from "svelte";
     import { tick } from "svelte";
     import { auth } from "$lib/stores/auth";
@@ -68,6 +68,13 @@
     let showBuyerFields = $state(false);
     let discountDialogOpen = $state(false);
     let discountError = $state("");
+    let inDialog = $derived(checkoutDialogOpen || voidDialogOpen || receiptDialogOpen);
+    // A dialog's error belongs to it: drop it when the dialog closes.
+    let wasInDialog = false;
+    $effect(() => {
+        if (wasInDialog && !inDialog) error = "";
+        wasInDialog = inDialog;
+    });
     let discountDraftType = $state("");
     let discountDraftIdNo = $state("");
     let discountDraftName = $state("");
@@ -356,8 +363,21 @@
             ? fetchProductRows(expectedBranch).catch(() => null)
             : null;
         await loadShiftContext(showLoading);
-        const branchId = selectedTerminal?.branch_id ?? user?.context.branch_id;
+        const branchId = productBranchId();
         await loadProducts(showLoading, branchId === expectedBranch ? early : null);
+    }
+
+    /** The branch whose products to show. With no shift open, an owner
+     *  signed in for all branches has no branch yet: use the last terminal's
+     *  branch, else the first active terminal's, so the products still show. */
+    function productBranchId(): number | null {
+        return (
+            selectedTerminal?.branch_id ??
+            user?.context.branch_id ??
+            (Number(sessionStorage.getItem(`${terminalStorageKey()}:branch`)) || null) ??
+            terminals[0]?.branch_id ??
+            null
+        );
     }
 
     function fetchProductRows(branchId: number) {
@@ -411,7 +431,7 @@
     async function loadProducts(showLoading = true, prefetched: Promise<any[] | null> | null = null) {
         if (showLoading) loadingProducts = true;
         try {
-            const branchId = selectedTerminal?.branch_id ?? user?.context.branch_id;
+            const branchId = productBranchId();
             if (!branchId) {
                 products = [];
                 cart.syncStock(products);
@@ -960,8 +980,8 @@
         {/snippet}
     </PageHeader>
 
-    <!-- Alerts -->
-    {#if error}
+    <!-- Alerts (inside a dialog instead while one is open: here they'd sit behind its backdrop) -->
+    {#if error && !inDialog}
         <div class="bg-destructive/10 text-destructive text-xs px-4 py-1.5 text-center shrink-0" role="alert">
             {error}
         </div>
@@ -1007,7 +1027,7 @@
             {:else if checkoutReady}
                 <span class="truncate text-xs">
                     <span class="font-semibold text-green-700">Shift open</span>
-                    · {selectedTerminal?.name} ({selectedTerminal?.code}) · Business date {selectedShift?.business_date}
+                    · {selectedTerminal?.name} ({selectedTerminal?.code}) · Business date {dateOnly(selectedShift?.business_date)}
                 </span>
             {:else}
                 <span class="text-xs font-medium text-amber-800">No open shift. Sales are locked until a shift is opened.</span>
@@ -1220,6 +1240,13 @@
                                     bind:value={weightInput}
                                     onfocus={() => weightInputActive = true}
                                     onblur={() => weightInputActive = false}
+                                    onkeydown={(event) => {
+                                        const weight = parseFloat(weightInput);
+                                        if (event.key === "Enter" && weight > 0 && weight <= Number(selectedProduct?.stock_quantity)) {
+                                            event.preventDefault();
+                                            addToCart();
+                                        }
+                                    }}
                                     aria-label="Weight in kilograms"
                                     class="h-11 w-full rounded-lg border border-input bg-background px-3 py-2 text-base
                                         font-mono focus:outline-none focus:ring-2 focus:ring-ring pr-16"
@@ -1568,7 +1595,6 @@
                         {/each}
                     </Select.Content>
                 </Select.Root>
-                <p class="text-xs text-muted-foreground">Invoice association: shift #{selectedShift?.id ?? "—"}, branch {selectedTerminal?.branch_id ?? "—"}.</p>
             </div>
 
             <div class="grid grid-cols-2 gap-3">
@@ -1631,6 +1657,7 @@
 
         </div>
 
+        {#if error}<p class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{error}</p>{/if}
         <Dialog.Footer>
             <Button variant="outline" onclick={() => checkoutDialogOpen = false}>Cancel</Button>
             <Button
@@ -1700,6 +1727,7 @@
             </div>
         </div>
 
+        {#if error}<p class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{error}</p>{/if}
         <Dialog.Footer>
             <Button variant="outline" onclick={() => voidDialogOpen = false}>Cancel</Button>
             <Button
@@ -1746,6 +1774,7 @@
             {/if}
         </div>
 
+        {#if error}<p class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{error}</p>{/if}
         <Dialog.Footer>
             <Button variant="outline" onclick={nextTransaction}>Next Transaction</Button>
             <Button onclick={printLastReceipt} disabled={receiptLoading || !receiptHtml}>Print Receipt</Button>

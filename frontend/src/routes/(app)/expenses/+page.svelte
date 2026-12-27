@@ -578,6 +578,12 @@
     let selectedSupplierName = $derived(
         suppliers.find((s) => String(s.id) === filters.supplier_id)?.name
     );
+    /** "Drawer", or "Separate fund · GCash": where the money came from, then how it was paid. */
+    function paidFromLabel(expense: { paid_from?: string; payment_method?: string }) {
+        if (expense.paid_from === "drawer") return "Drawer";
+        const method = METHOD_LABELS[expense.payment_method ?? ""] ?? expense.payment_method;
+        return method ? `Separate fund · ${method}` : "Separate fund";
+    }
 </script>
 
 <svelte:head><title>Expenses · UpScale POS</title></svelte:head>
@@ -753,7 +759,7 @@
                                     {#if voided}
                                         <Badge variant="destructive" class="text-[10px]">Voided</Badge>
                                     {:else}
-                                        {expense.paid_from === "drawer" ? "Drawer" : METHOD_LABELS[expense.payment_method] ?? expense.payment_method}
+                                        {paidFromLabel(expense)}
                                     {/if}
                                     {#if expense.has_receipt}<ImageIcon class="size-3.5 text-muted-foreground" aria-label="Has receipt" />{/if}
                                 </span>
@@ -763,7 +769,7 @@
                                         {#if voided}
                                             <Badge variant="destructive" class="text-[10px]">Voided</Badge>
                                         {:else}
-                                            {expense.paid_from === "drawer" ? "Drawer" : METHOD_LABELS[expense.payment_method] ?? expense.payment_method}
+                                            {paidFromLabel(expense)}
                                         {/if}
                                         {#if expense.has_receipt}<ImageIcon class="size-3.5" aria-label="Has receipt" />{/if}
                                     </span>

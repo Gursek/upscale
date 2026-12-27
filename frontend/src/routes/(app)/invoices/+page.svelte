@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { dateTime, invoiceNumber, peso } from "$lib/format";
+    import { dateOnly, dateTime, invoiceNumber, peso } from "$lib/format";
     import { onMount } from "svelte";
     import { apiFetch, apiJson } from "$lib/api";
     import { goto } from "$app/navigation";
@@ -505,7 +505,7 @@
 
             {#if exportDate}
                 <div class="flex flex-wrap items-center gap-2 text-sm">
-                    <span class="text-xs text-muted-foreground">Download for {exportDate}:</span>
+                    <span class="text-xs text-muted-foreground">Download for {dateOnly(exportDate)}:</span>
                     <Button variant="outline" size="sm" onclick={() => downloadFile(`/invoices/export?date=${exportDate}`, `invoices-${exportDate}.xlsx`)}><Download class="size-4" /> Invoices and voids</Button>
                     {#if can($auth, "reports")}
                         <Button variant="outline" size="sm" onclick={() => downloadFile(`/readings/ejournal/export?date=${exportDate}`, `ejournal-${exportDate}.txt`)}><Download class="size-4" /> E-journal</Button>
@@ -604,7 +604,7 @@
                                         Z-Reading #{reading.z_counter}
                                         {#if multiTerminal}<span class="text-xs font-normal text-muted-foreground">· {terminalLabel(reading)}</span>{/if}
                                     </p>
-                                    <p class="text-xs text-muted-foreground">{reading.business_date} · {peso(reading.total_sales)}</p>
+                                    <p class="text-xs text-muted-foreground">{dateOnly(reading.business_date)} · {peso(reading.total_sales)}</p>
                                 </div>
                                 <Button variant="outline" size="sm"
                                     onclick={() => downloadFile(`/readings/z/${reading.id}/export`, `z-reading-${reading.business_date}${reading.terminal_code ? `-${reading.terminal_code}` : ""}.xlsx`)}>

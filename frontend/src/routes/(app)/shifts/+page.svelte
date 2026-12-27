@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { peso } from "$lib/format";
+    import { dateOnly, peso } from "$lib/format";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { auth } from "$lib/stores/auth";
@@ -82,7 +82,14 @@
     let canClose = $derived(can(user, "shifts"));
     let canOpen = $derived(can(user, "pos"));
     let openShifts = $derived(shifts.filter((shift) => shift.status === "open"));
-    let closedShifts = $derived(shifts.filter((shift) => shift.status === "closed").slice(0, 20));
+    // Newest close first: each row shows when the shift closed, so sort by that
+    // (the server lists shifts by when they opened).
+    let closedShifts = $derived(
+        shifts
+            .filter((shift) => shift.status === "closed")
+            .sort((a, b) => (Date.parse(b.closed_at ?? "") || 0) - (Date.parse(a.closed_at ?? "") || 0))
+            .slice(0, 20)
+    );
     let availableTerminals = $derived(
         terminals.filter((terminal) => !openShifts.some((shift) => shift.terminal_id === terminal.id))
     );
@@ -335,7 +342,7 @@
                             {:else}
                                 <dl class="grid grid-cols-2 gap-3 p-4 text-sm">
                                     <div><dt class="text-xs text-muted-foreground">Opening cash</dt><dd class="font-medium">{money(shift.opening_cash)}</dd></div>
-                                    <div><dt class="text-xs text-muted-foreground">Business date</dt><dd class="font-medium">{shift.business_date}</dd></div>
+                                    <div><dt class="text-xs text-muted-foreground">Business date</dt><dd class="font-medium">{dateOnly(shift.business_date)}</dd></div>
                                 </dl>
                             {/if}
                             {#if shift.notes}<p class="px-4 pb-3 text-sm text-muted-foreground">{shift.notes}</p>{/if}

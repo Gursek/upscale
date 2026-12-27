@@ -302,7 +302,7 @@
                                 </div>
                                 <div class="col-span-2 flex items-center justify-end gap-1 md:col-span-1">
                                     {#if canSeeExpenses}
-                                        <Button variant="outline" size="sm" class="h-9" onclick={() => recordPurchase(supplier)}>
+                                        <Button variant="outline" size="sm" class="h-9" onclick={() => recordPurchase(supplier)} aria-label="Record purchase from {supplier.name}">
                                             <PackagePlus class="size-4" /> Record purchase
                                         </Button>
                                     {/if}

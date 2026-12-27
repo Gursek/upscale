@@ -60,6 +60,16 @@
     let deleteDialogOpen = $state(false);
     let restockDialogOpen = $state(false);
     let adjustDialogOpen = $state(false);
+    // An error from a dialog shows inside it: the page's own message sits
+    // behind the dialog's backdrop where it can't be read.
+    let dialogError = $state("");
+    let anyDialogOpen = $derived(
+        productDialogOpen || archiveDialogOpen || deleteDialogOpen || restockDialogOpen || adjustDialogOpen
+    );
+    $effect(() => {
+        anyDialogOpen;
+        dialogError = "";
+    });
     let selectedProduct = $state<any>(null);
     let isEditing = $state(false);
     let restockQuantity = $state("");
@@ -460,6 +470,7 @@
     }
 
     function flash(msg: string, isError = false) {
+        if (isError && anyDialogOpen) { dialogError = msg; return; }
         if (isError) { error = msg; setTimeout(() => error = "", 4000); }
         else { successMessage = msg; setTimeout(() => successMessage = "", 3000); }
     }
@@ -724,14 +735,14 @@
                     </div>
                 {:else}
                     <div class="overflow-hidden rounded-xl border bg-background shadow-sm">
-                        <div class="hidden grid-cols-[minmax(0,1.6fr)_7rem_7rem_minmax(11rem,1fr)_11rem] gap-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground lg:grid">
+                        <div class="hidden grid-cols-[minmax(0,1.6fr)_7rem_7rem_minmax(11rem,1fr)_11rem] gap-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground xl:grid">
                             <span>Product</span><span>Category</span><span>Price</span><span>Stock</span><span class="sr-only">Actions</span>
                         </div>
                         <ul class="divide-y" aria-label="Active products">
                             {#each paginatedProducts as product (product.id)}
                                 {@const status = stockStatus(product)}
                                 <li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3 px-4 py-3
-                                    lg:grid-cols-[minmax(0,1.6fr)_7rem_7rem_minmax(11rem,1fr)_11rem] lg:gap-4
+                                    xl:grid-cols-[minmax(0,1.6fr)_7rem_7rem_minmax(11rem,1fr)_11rem] xl:gap-4
                                     {status === 'out' ? 'bg-destructive/[0.03]' : ''}">
                                     <div class="flex min-w-0 items-center gap-3">
                                         <div class="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted text-2xl">
@@ -744,13 +755,13 @@
                                         <div class="min-w-0">
                                             <p class="truncate text-sm font-medium">{product.name}</p>
                                             <p class="truncate text-xs text-muted-foreground">
-                                                <span class="lg:hidden">{productMeta(product, true)}</span><span class="hidden lg:inline">{productMeta(product, false)}</span>
+                                                <span class="xl:hidden">{productMeta(product, true)}</span><span class="hidden xl:inline">{productMeta(product, false)}</span>
                                             </p>
-                                            <p class="hidden text-[11px] text-muted-foreground lg:block">Updated {formatUpdated(product.updated_at)}</p>
+                                            <p class="hidden text-[11px] text-muted-foreground xl:block">Updated {formatUpdated(product.updated_at)}</p>
                                         </div>
                                     </div>
-                                    <div class="hidden lg:block"><Badge variant="outline">{categoryLabels[product.category] ?? product.category}</Badge></div>
-                                    <div class="text-right lg:text-left">
+                                    <div class="hidden xl:block"><Badge variant="outline">{categoryLabels[product.category] ?? product.category}</Badge></div>
+                                    <div class="text-right xl:text-left">
                                         <p class="whitespace-nowrap text-sm font-semibold tabular-nums">{peso(Number(product.price))}</p>
                                         <p class="text-xs text-muted-foreground">{product.pricing_type === "per_kg" ? "per kg" : product.unit === "pcs" ? "each" : `per ${product.unit}`}</p>
                                     </div>
@@ -1034,6 +1045,7 @@
 
         </div>
 
+        {#if dialogError}<p class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{dialogError}</p>{/if}
         <Dialog.Footer>
             <Button variant="outline" onclick={() => productDialogOpen = false}>Cancel</Button>
             <Button
@@ -1083,6 +1095,7 @@
                     bind:value={restockNotes} required />
             </div>
         </div>
+        {#if dialogError}<p class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{dialogError}</p>{/if}
         <Dialog.Footer>
             <Button variant="outline" onclick={() => restockDialogOpen = false}>Cancel</Button>
             <Button onclick={restockProduct} disabled={!restockQuantity || !restockNotes.trim()}>Restock</Button>
@@ -1141,6 +1154,7 @@
                 ></textarea>
             </div>
         </div>
+        {#if dialogError}<p class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{dialogError}</p>{/if}
         <Dialog.Footer>
             <Button variant="outline" onclick={() => adjustDialogOpen = false}>Cancel</Button>
             <Button onclick={adjustProduct} disabled={!adjustQuantity || !adjustReason.trim()}>
@@ -1160,6 +1174,7 @@
                 You can restore it at any time.
             </AlertDialog.Description>
         </AlertDialog.Header>
+        {#if dialogError}<p class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{dialogError}</p>{/if}
         <AlertDialog.Footer>
             <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
             <AlertDialog.Action onclick={archiveProduct}>Archive</AlertDialog.Action>
@@ -1177,6 +1192,7 @@
                 Make sure you really want to remove this product forever.
             </AlertDialog.Description>
         </AlertDialog.Header>
+        {#if dialogError}<p class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{dialogError}</p>{/if}
         <AlertDialog.Footer>
             <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
             <AlertDialog.Action

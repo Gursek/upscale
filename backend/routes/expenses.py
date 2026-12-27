@@ -323,7 +323,7 @@ def create_expense():
             available = expected_drawer_cash(shift)
             if amount > available:
                 raise ExpenseError(
-                    f"The drawer should only have PHP {available:,.2f}. "
+                    f"The drawer should only have ₱{available:,.2f}. "
                     "Pay the rest from a separate fund.",
                     409,
                 )

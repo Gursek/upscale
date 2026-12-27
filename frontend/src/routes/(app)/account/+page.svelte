@@ -100,7 +100,7 @@
 <svelte:head><title>My account · UpScale POS</title></svelte:head>
 
 <div class="min-h-app bg-muted/30">
-    <PageHeader title="My account" subtitle="Your name, sign-in and POS PIN" />
+    <PageHeader title="My account" subtitle="Your name, password and sign-out" />
 
     <main class="max-w-md mx-auto p-4 space-y-4">
         {#if mustChange}

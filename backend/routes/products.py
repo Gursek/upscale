@@ -27,13 +27,63 @@ products_bp = Blueprint("products", __name__)
 ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 
 
+_storage_clients = {}
+
+
 def _supabase_storage_client():
     url = os.getenv("SUPABASE_URL")
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
     bucket = os.getenv("SUPABASE_STORAGE_BUCKET", "product-images")
     if not url or not key:
         return None, bucket
-    return create_client(url, key), bucket
+    # Building a client is slow; reuse one per process for the same settings.
+    client = _storage_clients.get((url, key))
+    if client is None:
+        client = _storage_clients[(url, key)] = create_client(url, key)
+    return client, bucket
+
+
+IMAGE_LINK_SECONDS = 300
+
+
+def _signed_image_urls(products):
+    """Image links for many products: {product id: url or None}.
+
+    Images in Supabase storage are signed in one request instead of one each;
+    other images (legacy local files, plain URLs) need no request at all.
+    """
+    urls = {}
+    to_sign = {}
+    for product in products:
+        path = product.image_storage_path
+        if path and not path.startswith(LEGACY_LOCAL_PATH_PREFIX):
+            to_sign.setdefault(path, []).append(product)
+        elif path or product.image_url:
+            urls[product.id] = _product_image_url(product)
+    if not to_sign:
+        return urls
+    supabase, bucket = _supabase_storage_client()
+    if not supabase:
+        for group in to_sign.values():
+            for product in group:
+                urls[product.id] = _product_image_url(product)
+        return urls
+    signed = {}
+    try:
+        for item in supabase.storage.from_(bucket).create_signed_urls(
+            list(to_sign), IMAGE_LINK_SECONDS
+        ) or []:
+            link = item.get("signedURL") or item.get("signed_url")
+            if item.get("path") and link and not item.get("error"):
+                signed[item["path"]] = link
+    except Exception as exc:
+        current_app.logger.warning(
+            "Batch product image signing failed: %s", type(exc).__name__
+        )
+    for path, group in to_sign.items():
+        for product in group:
+            urls[product.id] = signed.get(path)
+    return urls
 
 
 def _product_image_url(product):
@@ -46,7 +96,7 @@ def _product_image_url(product):
         supabase, bucket = _supabase_storage_client()
         if supabase:
             signed = supabase.storage.from_(bucket).create_signed_url(
-                storage_path, 300
+                storage_path, IMAGE_LINK_SECONDS
             )
             if isinstance(signed, dict):
                 return signed.get("signedURL") or signed.get("signed_url")
@@ -228,6 +278,42 @@ def get_product_image_url(product_id):
     if not image_url:
         return jsonify({"error": "Product image is temporarily unavailable"}), 503
     return jsonify({"image_url": image_url, "expires_in": 300}), 200
+
+
+@products_bp.route("/image-urls", methods=["GET"])
+@jwt_required()
+def list_product_image_urls():
+    """Links for every product image in a branch, signed in one go.
+
+    Same access as one image's link: products of the caller's organization
+    stocked in a branch the caller may see. Archived products are included
+    only with ``include_archived=1``.
+    """
+    try:
+        branch_id = _branch_id()
+    except TenantScopeError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    membership = tenant_membership()
+    query = (
+        db.session.query(Product)
+        .join(
+            BranchProduct,
+            (BranchProduct.product_id == Product.id)
+            & (BranchProduct.organization_id == Product.organization_id),
+        )
+        .filter(
+            Product.organization_id == membership.organization_id,
+            BranchProduct.branch_id == branch_id,
+            (Product.image_storage_path.isnot(None)) | (Product.image_url.isnot(None)),
+        )
+    )
+    if request.args.get("include_archived") not in {"1", "true"}:
+        query = query.filter(BranchProduct.is_archived.is_(False))
+    urls = _signed_image_urls(query.all())
+    return jsonify({
+        "images": {str(product_id): url for product_id, url in urls.items() if url},
+        "expires_in": IMAGE_LINK_SECONDS,
+    }), 200
 
 
 @products_bp.route("/", methods=["GET"])

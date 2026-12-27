@@ -191,8 +191,16 @@ export function apiJsonShared<T>(path: string): Promise<T> {
     return promise;
 }
 
+const forgetListeners = new Set<() => void>();
+
 export function forgetSharedReads() {
     sharedReads.clear();
+    for (const listener of forgetListeners) listener();
+}
+
+/** Run ``listener`` whenever shared reads are cleared (data changed, sign-out). */
+export function onSharedReadsForgotten(listener: () => void) {
+    forgetListeners.add(listener);
 }
 
 export async function revokeCurrentSession() {

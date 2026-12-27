@@ -21,7 +21,7 @@
         type QueuedRequest,
     } from "$lib/offline-queue";
     import { createCheckoutIdentity } from "$lib/checkout-identity";
-    import { resolveProductImageUrls } from "$lib/product-images";
+    import { productImageLinks, withImageLinks } from "$lib/product-images";
     import * as Select from "$lib/components/ui/select";
     import * as Sheet from "$lib/components/ui/sheet";
     import * as Dialog from "$lib/components/ui/dialog";
@@ -418,8 +418,12 @@
                 return;
             }
             const productRows = (prefetched && (await prefetched)) ?? (await fetchProductRows(branchId));
-            products = await resolveProductImageUrls(productRows);
+            // Show the products now; pictures fill in when their links arrive.
+            products = productRows;
             cart.syncStock(products);
+            void productImageLinks(productRows).then((links) => {
+                products = withImageLinks(products, links);
+            });
         } catch (e: any) {
             error = e.message || "Failed to load products";
         } finally {

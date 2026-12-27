@@ -3,7 +3,7 @@
     import { onMount } from "svelte";
     import { auth } from "$lib/stores/auth";
     import { apiFetch, apiJson, API_BASE } from "$lib/api";
-    import { resolveProductImageUrls } from "$lib/product-images";
+    import { productImageLinks, withImageLinks } from "$lib/product-images";
     import { goto } from "$app/navigation";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
@@ -224,10 +224,15 @@
                 apiJson<any[]>("/products/"),
                 apiJson<any[]>("/products/archived"),
             ]);
-            [products, archivedProducts] = await Promise.all([
-                resolveProductImageUrls(activeRows),
-                resolveProductImageUrls(archivedRows),
-            ]);
+            // Show the lists now; pictures fill in when their links arrive.
+            products = activeRows;
+            archivedProducts = archivedRows;
+            void productImageLinks([...activeRows, ...archivedRows], {
+                includeArchived: archivedRows.length > 0,
+            }).then((links) => {
+                products = withImageLinks(products, links);
+                archivedProducts = withImageLinks(archivedProducts, links);
+            });
         } catch {
             error = "Failed to load products";
         } finally {

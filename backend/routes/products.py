@@ -19,6 +19,7 @@ from services.product_images import (
     LEGACY_LOCAL_PATH_PREFIX,
     local_storage_relative_path,
     partitioned_image_path,
+    shrink_picture,
     validate_partitioned_image_path,
 )
 from utils.validators import validate_product_payload
@@ -211,8 +212,16 @@ def upload_product_image():
     image.seek(0, os.SEEK_END)
     size = image.tell()
     image.seek(0)
-    if size > 5 * 1024 * 1024:
-        return jsonify({"error": "Image must be 5 MB or smaller"}), 400
+    # Pictures are shrunk before they're stored, so a full phone photo is fine.
+    if size > 15 * 1024 * 1024:
+        return jsonify({"error": "Image must be 15 MB or smaller"}), 400
+
+    # Store a small copy: pictures show as tiles, and full camera photos
+    # made every page that lists products slow to fill in.
+    shrunk = shrink_picture(image.read())
+    if shrunk is None:
+        return jsonify({"error": "That file isn't a picture we can read. Use a PNG, JPG or WEBP image"}), 400
+    payload, extension, content_type = shrunk
 
     stored_name = f"{uuid4().hex}.{extension}"
     storage_path = partitioned_image_path(
@@ -221,12 +230,11 @@ def upload_product_image():
 
     supabase, bucket = _supabase_storage_client()
     if supabase:
-        payload = image.read()
         try:
             supabase.storage.from_(bucket).upload(
                 storage_path,
                 payload,
-                {"content-type": image.mimetype or f"image/{extension}", "upsert": "false"},
+                {"content-type": content_type, "upsert": "false"},
             )
         except Exception as exc:
             current_app.logger.warning("Product image upload failed: %s", type(exc).__name__)
@@ -244,8 +252,8 @@ def upload_product_image():
         relative_dir = os.path.dirname(relative_dir)
         upload_dir = os.path.join(current_app.static_folder, relative_dir)
         os.makedirs(upload_dir, exist_ok=True)
-        image.seek(0)
-        image.save(os.path.join(upload_dir, stored_name))
+        with open(os.path.join(upload_dir, stored_name), "wb") as stored:
+            stored.write(payload)
     return jsonify({
         "image_storage_path": storage_path,
         "organization_id": membership.organization_id,

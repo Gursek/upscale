@@ -27,6 +27,13 @@ class FakeBucket:
         self.signed_paths.append((path, expires_in))
         return {"signedURL": f"https://storage.example.invalid/signed/{path}"}
 
+    def create_signed_urls(self, paths, expires_in):
+        self.batch_calls = getattr(self, "batch_calls", 0) + 1
+        return [
+            {"path": path, "signedURL": f"https://storage.example.invalid/signed/{path}", "error": None}
+            for path in paths
+        ]
+
 
 class FakeStorage:
     def __init__(self, bucket):
@@ -229,3 +236,80 @@ def test_hosted_upload_refuses_local_storage_fallback(image_app, monkeypatch):
     )
     assert response.status_code == 503
     assert "Supabase Storage configuration is required" in response.get_json()["error"]
+
+
+def test_branch_image_links_are_signed_in_one_call_and_tenant_scoped(
+    image_app, monkeypatch
+):
+    from routes import products as product_routes
+
+    bucket = FakeBucket()
+    fake_client = FakeSupabase(bucket)
+    monkeypatch.setattr(
+        product_routes,
+        "_supabase_storage_client",
+        lambda: (fake_client, "test-product-images"),
+    )
+    client = image_app.test_client()
+    account_a = _register(client, "batch-a")
+    account_b = _register(client, "batch-b")
+
+    product_ids = []
+    for name in ("First", "Second"):
+        uploaded = client.post(
+            "/api/products/upload-image",
+            headers=account_a["headers"],
+            data={
+                "branch_id": str(account_a["branch_id"]),
+                "image": (BytesIO(b"fake-png-content"), "photo.png"),
+            },
+            content_type="multipart/form-data",
+        ).get_json()
+        payload = _product_payload(uploaded["image_storage_path"]) | {"name": name}
+        created = client.post("/api/products/", headers=account_a["headers"], json=payload)
+        assert created.status_code == 201, created.get_json()
+        product_ids.append(created.get_json()["id"])
+    no_image = _product_payload(None) | {"name": "Plain"}
+    no_image.pop("image_storage_path")
+    assert client.post("/api/products/", headers=account_a["headers"], json=no_image).status_code == 201
+
+    links = client.get(
+        f"/api/products/image-urls?branch_id={account_a['branch_id']}",
+        headers=account_a["headers"],
+    )
+    assert links.status_code == 200, links.get_json()
+    images = links.get_json()["images"]
+    assert sorted(images) == sorted(str(pid) for pid in product_ids)
+    assert all(url.startswith("https://storage.example.invalid/signed/") for url in images.values())
+    assert bucket.batch_calls == 1
+    assert bucket.signed_paths == []
+
+    # Archived products only with include_archived.
+    archived = client.post(
+        f"/api/products/{product_ids[0]}/archive?branch_id={account_a['branch_id']}",
+        headers=account_a["headers"],
+    )
+    assert archived.status_code == 200, archived.get_json()
+    active_only = client.get(
+        f"/api/products/image-urls?branch_id={account_a['branch_id']}",
+        headers=account_a["headers"],
+    ).get_json()["images"]
+    assert list(active_only) == [str(product_ids[1])]
+    with_archived = client.get(
+        f"/api/products/image-urls?branch_id={account_a['branch_id']}&include_archived=1",
+        headers=account_a["headers"],
+    ).get_json()["images"]
+    assert sorted(with_archived) == sorted(str(pid) for pid in product_ids)
+
+    # Another shop sees none of them, and can't ask for the first shop's branch.
+    other = client.get(
+        f"/api/products/image-urls?branch_id={account_b['branch_id']}",
+        headers=account_b["headers"],
+    )
+    assert other.status_code == 200
+    assert other.get_json()["images"] == {}
+    cross = client.get(
+        f"/api/products/image-urls?branch_id={account_a['branch_id']}",
+        headers=account_b["headers"],
+    )
+    assert cross.status_code in (403, 404)

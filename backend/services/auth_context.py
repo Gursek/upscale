@@ -1,3 +1,4 @@
+from flask import has_request_context, request
 from flask_jwt_extended import get_current_user
 
 from models.branch import Branch
@@ -21,6 +22,8 @@ def active_memberships_for_user(user):
         .populate_existing()
         .all()
     )
+    for membership in memberships:
+        _mark_fresh(membership)
     return [membership for membership in memberships if membership_is_active(membership)]
 
 
@@ -47,8 +50,42 @@ def membership_is_active(membership):
     return True
 
 
+def _fresh_rows():
+    """Rows already re-read from the database during this request.
+
+    The session's identity map holds rows only weakly, so the rows are kept
+    here too; otherwise a row a caller did not keep would be dropped and read
+    again on the next lookup.
+    """
+    if not has_request_context():
+        return None
+    rows = getattr(request, "_auth_fresh_rows", None)
+    if rows is None:
+        rows = {}
+        request._auth_fresh_rows = rows
+    return rows
+
+
+def _mark_fresh(record):
+    rows = _fresh_rows()
+    if rows is not None and record is not None:
+        rows[(type(record), record.id)] = record
+
+
 def db_get(model, record_id):
-    return db.session.get(model, record_id, populate_existing=True)
+    """Load a row, re-reading it from the database once per request.
+
+    Account and access checks must see the database's current state, not a
+    copy cached in the session. The first lookup of a row in a request goes
+    to the database; later lookups in the same request reuse that fresh row
+    instead of querying again.
+    """
+    rows = _fresh_rows()
+    if rows is not None and (model, record_id) in rows:
+        return rows[(model, record_id)]
+    record = db.session.get(model, record_id, populate_existing=True)
+    _mark_fresh(record)
+    return record
 
 
 def membership_claims(membership):
@@ -92,6 +129,7 @@ def load_membership_from_jwt(jwt_payload):
         user_id=user_id,
         organization_id=organization_id,
     ).populate_existing().first()
+    _mark_fresh(membership)
     if not membership_is_active(membership):
         return None
 
@@ -114,16 +152,52 @@ def business_account_for(organization_id):
     row. Every member of the organization acts on behalf of it, so a cashier
     with their own login uses the shop's invoice series, not a new one.
     """
-    organization = db.session.get(Organization, organization_id)
+    cache = None
+    if has_request_context():
+        cache = getattr(request, "_business_accounts", None)
+        if cache is None:
+            cache = request._business_accounts = {}
+        if organization_id in cache:
+            return cache[organization_id]
+
+    organization = _session_get(Organization, organization_id)
     if organization and organization.account_user_id:
-        return db.session.get(User, organization.account_user_id)
-    owner_membership = (
-        Membership.query
-        .filter_by(organization_id=organization_id, role="owner")
-        .order_by(Membership.id)
-        .first()
-    )
-    return db.session.get(User, owner_membership.user_id) if owner_membership else None
+        account = _session_get(User, organization.account_user_id)
+    else:
+        owner_membership = (
+            Membership.query
+            .filter_by(organization_id=organization_id, role="owner")
+            .order_by(Membership.id)
+            .first()
+        )
+        account = _session_get(User, owner_membership.user_id) if owner_membership else None
+    if cache is not None:
+        cache[organization_id] = account
+    return account
+
+
+def _session_get(model, record_id):
+    """Like db.session.get, reusing a row this request already loaded.
+
+    The session drops rows nobody holds, so a lookup repeated in a loop
+    (a branch name per shift, say) would query each time. Rows are kept for
+    the rest of the request instead.
+    """
+    rows = _fresh_rows()
+    if rows is None:
+        return db.session.get(model, record_id)
+    kept = getattr(request, "_auth_kept_rows", None)
+    if kept is None:
+        kept = request._auth_kept_rows = {}
+    key = (model, record_id)
+    if key in rows:
+        return rows[key]
+    if key not in kept:
+        kept[key] = db.session.get(model, record_id)
+    return kept[key]
+
+
+request_get = _session_get
 
 
 def business_account_id():
@@ -135,4 +209,4 @@ def business_account_id():
 def acting_user():
     """The person who is signed in (may differ from the business account)."""
     membership = current_membership()
-    return db.session.get(User, membership.user_id)
+    return _session_get(User, membership.user_id)

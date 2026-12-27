@@ -1,7 +1,7 @@
 <script lang="ts">
     import { peso } from "$lib/format";
     import { onMount } from "svelte";
-    import { apiFetch, apiJson } from "$lib/api";
+    import { apiFetch, apiJson, apiJsonShared } from "$lib/api";
     import { refreshNotifications } from "$lib/stores/notifications";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
@@ -45,7 +45,7 @@
     async function load() {
         loading = true;
         try {
-            sales = await apiJson<LateSale[]>("/late-sales/");
+            sales = await apiJsonShared<LateSale[]>("/late-sales/");
         } catch (e: any) {
             message = e.message || "Couldn't load late sales";
         } finally {

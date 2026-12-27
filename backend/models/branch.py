@@ -35,19 +35,19 @@ class Branch(db.Model):
     memberships = db.relationship(
         "Membership",
         back_populates="branch",
-        lazy="selectin",
+        lazy="select",
         overlaps="memberships,organization",
     )
     terminals = db.relationship(
         "Terminal",
         back_populates="branch",
-        lazy="selectin",
+        lazy="select",
         overlaps="organization,terminals",
     )
     branch_products = db.relationship(
         "BranchProduct",
         back_populates="branch",
-        lazy="selectin",
+        lazy="select",
         overlaps="branch_products,product",
     )
 

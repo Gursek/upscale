@@ -3,7 +3,7 @@
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { auth } from "$lib/stores/auth";
-    import { apiJson } from "$lib/api";
+    import { apiJson, apiJsonShared } from "$lib/api";
     import { Button } from "$lib/components/ui/button";
     import ProductTour from "$lib/components/ProductTour.svelte";
     import IntegrityStatus from "$lib/components/IntegrityStatus.svelte";
@@ -199,7 +199,7 @@
         }
         loading = true;
         try {
-            const currentUser = await apiJson<any>("/auth/me");
+            const currentUser = await apiJsonShared<any>("/auth/me");
             auth.login(currentUser, token);
             sellsMeat = currentUser.sells_meat ?? false;
             sellsFish = currentUser.sells_fish ?? false;
@@ -207,17 +207,19 @@
             sellsVeggies = currentUser.sells_veggies ?? false;
             onboardingOpen = !currentUser.onboarding_completed;
             tutorialOpen = currentUser.onboarding_completed && localStorage.getItem("upscale_dashboard_tutorial_seen") !== "true";
-            dashboard = await apiJson<any>(`/dashboard/?range=${chartRange}`);
-            if (can(currentUser, "shifts")) {
-                const today = dashboard.business_date;
-                apiJson<any[]>("/cashier-shifts/?status=open")
-                    .then((rows) => leftOpenShifts = today ? rows.filter((shift) => shift.business_date < today) : [])
-                    .catch(() => leftOpenShifts = []);
-            }
+            // Start the side lists with the dashboard itself, not after it.
+            const openShifts = can(currentUser, "shifts")
+                ? apiJson<any[]>("/cashier-shifts/?status=open").catch(() => [] as any[])
+                : null;
             if (can(currentUser, "sales.late")) {
-                apiJson<any[]>("/late-sales/")
+                apiJsonShared<any[]>("/late-sales/")
                     .then((rows) => lateSaleCount = rows.length)
                     .catch(() => lateSaleCount = 0);
+            }
+            dashboard = await apiJson<any>(`/dashboard/?range=${chartRange}`);
+            if (openShifts) {
+                const today = dashboard.business_date;
+                openShifts.then((rows) => leftOpenShifts = today ? rows.filter((shift) => shift.business_date < today) : []);
             }
         } catch (e: any) {
             error = e.message || "Failed to load dashboard";

@@ -55,3 +55,32 @@ def test_cashiers_do_not_see_the_expected_cash_so_their_count_stays_blind():
     # The owner looking at the same shift does see it.
     seen_by_owner = _json(client.get(f"/api/cashier-shifts/{mine[0]['id']}", headers=owner), 200)
     assert "expected_cash" in seen_by_owner["drawer_now"]
+
+
+def test_shift_list_totals_match_each_shift_on_its_own():
+    """The list sums drawer figures for all shifts at once; they must match
+    what each shift's own page works out."""
+    _, client, owner, branch_id, shift = _setup()
+    product = _product(client, owner, price="100.00", stock="10")
+    _json(_sell(client, owner, product), 201)
+    _json(_sell(client, owner, product), 201)
+    _json(_expense(
+        client, owner,
+        branch_id=branch_id, category="delivery_fee", amount="45.50",
+        paid_from="drawer", cashier_shift_id=shift["id"],
+    ), 201)
+
+    listed = _json(client.get("/api/cashier-shifts/", headers=owner), 200)
+    assert listed
+    for entry in listed:
+        detail = _json(client.get(f"/api/cashier-shifts/{entry['id']}", headers=owner), 200)
+        detail["reconciliation"].pop("adjustments", None)
+        assert entry == detail
+
+    open_entry = next(s for s in listed if s["id"] == shift["id"])
+    assert open_entry["drawer_payouts"] == 45.5
+    assert open_entry["drawer_now"]["expected_cash"] == 154.5
+
+    dashboard = _json(client.get("/api/dashboard/", headers=owner), 200)
+    drawer = next(d for d in dashboard["drawer_cash"]["open_shifts"] if d["shift_id"] == shift["id"])
+    assert drawer["expected_cash"] == 154.5

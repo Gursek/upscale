@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 
 from models.db import db
 from models.invoice import Invoice
@@ -22,7 +22,7 @@ from services.business_time import (
     local_interval_to_utc,
     to_business_iso,
 )
-from services.auth_context import current_membership, acting_user, business_account_id
+from services.auth_context import current_membership, acting_user, business_account_id, request_get
 from services.discounts import statutory_discount_label
 from services.permissions import has_permission
 from services.rbac import permission_required
@@ -110,8 +110,11 @@ def get_dashboard():
     if branch_id is not None:
         low_stock_query = low_stock_query.filter(BranchProduct.branch_id == branch_id)
     low_stock_products = low_stock_query.order_by(BranchProduct.stock_quantity.asc()).limit(10).all()
-    out_of_stock_count = low_stock_query.filter(BranchProduct.stock_quantity <= 0).with_entities(func.count()).scalar()
-    low_stock_count = low_stock_query.filter(BranchProduct.stock_quantity > 0).with_entities(func.count()).scalar()
+    out_of_stock_count, low_stock_count = low_stock_query.with_entities(
+        func.coalesce(func.sum(case((BranchProduct.stock_quantity <= 0, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((BranchProduct.stock_quantity > 0, 1), else_=0)), 0),
+    ).one()
+    out_of_stock_count, low_stock_count = int(out_of_stock_count), int(low_stock_count)
 
     recent_query = Invoice.query.filter_by(organization_id=membership.organization_id)
     if branch_id is not None:
@@ -150,39 +153,50 @@ def get_dashboard():
             for offset in range(6, -1, -1)
         ]
 
-    for bucket_start, duration, label_format in buckets:
-        bucket_end = bucket_start + duration
-        query_start, query_end = local_interval_to_utc(bucket_start, bucket_end)
-        count, total = scoped(Invoice.query, Invoice).filter(
-            Invoice.status == "active",
-            Invoice.date_time >= query_start,
-            Invoice.date_time < query_end,
-        ).with_entities(func.count(Invoice.id), func.coalesce(func.sum(Invoice.total_amount), 0)).one()
+    # One query for every bar: a count and a sum per bucket.
+    intervals = []
+    columns = []
+    for bucket_start, duration, _label_format in buckets:
+        query_start, query_end = local_interval_to_utc(bucket_start, bucket_start + duration)
+        intervals.append((query_start, query_end))
+        in_bucket = (Invoice.date_time >= query_start) & (Invoice.date_time < query_end)
+        columns.append(func.coalesce(func.sum(case((in_bucket, 1), else_=0)), 0))
+        columns.append(func.coalesce(func.sum(case((in_bucket, Invoice.total_amount), else_=0)), 0))
+    bucket_values = scoped(Invoice.query, Invoice).filter(
+        Invoice.status == "active",
+        Invoice.date_time >= min(start for start, _end in intervals),
+        Invoice.date_time < max(end for _start, end in intervals),
+    ).with_entities(*columns).one()
+    for index, (bucket_start, _duration, label_format) in enumerate(buckets):
+        count = bucket_values[index * 2]
+        total = bucket_values[index * 2 + 1]
         chart.append({
             "label": bucket_start.strftime(label_format),
             "start": bucket_start.strftime("%Y-%m-%d %H:%M:%S"),
-            "total": float(total),
-            "count": count,
+            "total": float(total or 0),
+            "count": int(count or 0),
         })
 
     payload_extra = {}
     # What should be in each open drawer. Only for people who may close shifts:
     # cashiers count their drawer blind.
     if has_permission(membership, "shifts"):
-        from routes.cashier_shifts import expected_drawer_cash
+        from routes.cashier_shifts import drawer_expected_cash, drawer_figures_for
 
         drawers = []
-        for shift in scoped(CashierShift.query, CashierShift).filter(
+        open_shifts = scoped(CashierShift.query, CashierShift).filter(
             CashierShift.status == "open"
-        ).order_by(CashierShift.terminal_id).all():
-            terminal = db.session.get(Terminal, shift.terminal_id)
-            cashier = db.session.get(Membership, shift.cashier_membership_id) if shift.cashier_membership_id else None
+        ).order_by(CashierShift.terminal_id).all()
+        figures = drawer_figures_for(open_shifts)
+        for shift in open_shifts:
+            terminal = request_get(Terminal, shift.terminal_id)
+            cashier = request_get(Membership, shift.cashier_membership_id) if shift.cashier_membership_id else None
             drawers.append({
                 "shift_id": shift.id,
                 "terminal_code": terminal.code if terminal else None,
                 "terminal_name": terminal.name if terminal else None,
                 "cashier_name": cashier.user.actor_label if cashier and cashier.user else None,
-                "expected_cash": float(expected_drawer_cash(shift)),
+                "expected_cash": float(drawer_expected_cash(shift, figures[shift.id])),
             })
         payload_extra["drawer_cash"] = {
             "total": round(sum(d["expected_cash"] for d in drawers), 2),

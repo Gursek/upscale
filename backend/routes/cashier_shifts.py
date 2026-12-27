@@ -11,13 +11,13 @@ from models.db import db
 from models.invoice import Invoice
 from models.membership import Membership
 from models.terminal import Terminal
-from services.auth_context import current_membership, membership_is_active, acting_user, business_account_id
+from services.auth_context import current_membership, membership_is_active, acting_user, business_account_id, request_get
 from services.business_time import business_today
 from services.compliance import add_audit_event
 from services.permissions import has_permission
 from services.rbac import permission_required, roles_required
 from services.tenant_scope import TenantScopeError, resolve_branch_id
-from services.shift_reconciliation import shift_reconciliation
+from services.shift_reconciliation import adjustment_totals_for, shift_reconciliation
 
 
 cashier_shifts_bp = Blueprint("cashier_shifts", __name__)
@@ -71,6 +71,82 @@ def _drawer_payout_parts(shift) -> dict:
     }
 
 
+def drawer_figures_for(shifts) -> dict:
+    """Cash sales and drawer payouts for many shifts, in five queries in all.
+
+    Gives, per shift id, the same numbers as ``_cash_sales`` and
+    ``_drawer_payout_parts`` would one shift at a time.
+    """
+    from models.expense import Expense
+    from models.payroll import CashAdvance, PayRun, PayRunLine
+    from models.sales_document import ReturnDocument
+
+    if not shifts:
+        return {}
+    ids = [shift.id for shift in shifts]
+
+    def grouped(model, amount_column, *extra, join=None):
+        query = db.session.query(
+            model.cashier_shift_id,
+            model.organization_id,
+            model.branch_id,
+            db.func.coalesce(db.func.sum(amount_column), 0),
+        )
+        if join is not None:
+            query = query.join(*join)
+        rows = query.filter(
+            model.cashier_shift_id.in_(ids), model.paid_from == "drawer", *extra
+        ).group_by(model.cashier_shift_id, model.organization_id, model.branch_id).all()
+        return {tuple(row[:3]): row[3] for row in rows}
+
+    sales_rows = db.session.query(
+        Invoice.cashier_shift_id,
+        Invoice.organization_id,
+        Invoice.branch_id,
+        db.func.coalesce(db.func.sum(Invoice.total_amount), 0),
+    ).filter(
+        Invoice.cashier_shift_id.in_(ids),
+        Invoice.payment_mode == "cash",
+        Invoice.status == "active",
+    ).group_by(Invoice.cashier_shift_id, Invoice.organization_id, Invoice.branch_id).all()
+    sums = {
+        "cash_sales": {tuple(row[:3]): row[3] for row in sales_rows},
+        "expenses": grouped(Expense, Expense.amount, Expense.status == "active"),
+        "cash_advances": grouped(CashAdvance, CashAdvance.amount, CashAdvance.status == "active"),
+        "salaries": grouped(
+            PayRunLine,
+            PayRunLine.net_pay,
+            PayRunLine.paid_at.isnot(None),
+            PayRun.status != "voided",
+            join=(PayRun, PayRun.id == PayRunLine.pay_run_id),
+        ),
+        "refunds": grouped(ReturnDocument, ReturnDocument.refund_amount),
+    }
+    figures = {}
+    for shift in shifts:
+        key = (shift.id, shift.organization_id, shift.branch_id)
+        figures[shift.id] = {
+            name: Decimal(str(values.get(key) or 0)) for name, values in sums.items()
+        }
+    return figures
+
+
+def drawer_expected_cash(shift, figures) -> Decimal:
+    """``expected_drawer_cash`` from figures already summed by ``drawer_figures_for``."""
+    return (
+        Decimal(str(shift.opening_cash or 0))
+        + figures["cash_sales"]
+        - _payout_total(figures)
+    )
+
+
+def _payout_total(parts) -> Decimal:
+    return sum(
+        (parts[key] for key in ("expenses", "cash_advances", "salaries", "refunds")),
+        Decimal("0"),
+    )
+
+
 def _drawer_payouts(shift) -> Decimal:
     """Cash paid out of this shift's drawer: expenses, vale, salaries, refunds."""
     return sum(_drawer_payout_parts(shift).values(), Decimal("0"))
@@ -100,15 +176,20 @@ def expected_drawer_cash(shift) -> Decimal:
     )
 
 
-def _with_drawer_now(result, shift, membership):
+def _with_drawer_now(result, shift, membership, figures=None):
     """Add the live drawer breakdown to an open shift, for people who may close it.
 
     Cashiers do not get it, so their count at close stays a blind count.
+    ``figures`` is this shift's entry from ``drawer_figures_for``, if known.
     """
     if shift.status == "open" and has_permission(membership, "shifts"):
         opening = Decimal(str(shift.opening_cash or 0))
-        cash_sales = _cash_sales(shift)
-        parts = _drawer_payout_parts(shift)
+        if figures is not None:
+            cash_sales = figures["cash_sales"]
+            parts = {key: figures[key] for key in ("expenses", "cash_advances", "salaries", "refunds")}
+        else:
+            cash_sales = _cash_sales(shift)
+            parts = _drawer_payout_parts(shift)
         payouts = sum(parts.values(), Decimal("0"))
         result["drawer_now"] = {
             "opening_cash": float(opening),
@@ -123,12 +204,12 @@ def _with_drawer_now(result, shift, membership):
 def _member_name(membership_id):
     if not membership_id:
         return None
-    membership = db.session.get(Membership, membership_id)
+    membership = request_get(Membership, membership_id)
     return membership.user.actor_label if membership and membership.user else None
 
 
-def _shift_to_dict(shift, *, include_adjustments=False):
-    branch = db.session.get(Branch, shift.branch_id)
+def _shift_to_dict(shift, *, include_adjustments=False, figures=None, adjustment_totals=None):
+    branch = request_get(Branch, shift.branch_id)
     result = {
         "id": shift.id,
         "organization_id": shift.organization_id,
@@ -156,10 +237,14 @@ def _shift_to_dict(shift, *, include_adjustments=False):
             float(shift.cash_variance) if shift.cash_variance is not None else None
         ),
         "notes": shift.notes,
-        "drawer_payouts": float(_drawer_payouts(shift)),
+        "drawer_payouts": float(
+            _payout_total(figures) if figures is not None else _drawer_payouts(shift)
+        ),
     }
     result["reconciliation"] = shift_reconciliation(
-        shift, include_adjustments=include_adjustments
+        shift,
+        include_adjustments=include_adjustments,
+        adjustment_totals=adjustment_totals,
     )
     return result
 
@@ -210,8 +295,20 @@ def list_shifts():
     if membership.role == "cashier":
         query = query.filter_by(cashier_membership_id=membership.id)
     shifts = query.order_by(CashierShift.opened_at.desc()).all()
+    figures = drawer_figures_for(shifts)
+    adjustments = adjustment_totals_for(shifts)
     return jsonify([
-        _with_drawer_now(_shift_to_dict(shift), shift, membership) for shift in shifts
+        _with_drawer_now(
+            _shift_to_dict(
+                shift,
+                figures=figures[shift.id],
+                adjustment_totals=adjustments[shift.id],
+            ),
+            shift,
+            membership,
+            figures[shift.id],
+        )
+        for shift in shifts
     ]), 200
 
 

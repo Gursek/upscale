@@ -4,7 +4,7 @@
 //  - the latest record-integrity check, when it found problems,
 //  - this device's own queued sales still stuck in manager review.
 import { derived, get, writable } from "svelte/store";
-import { apiJson } from "$lib/api";
+import { apiJson, apiJsonShared } from "$lib/api";
 import { subscribeQueuedRequests, type QueuedRequest } from "$lib/offline-queue";
 import { can } from "$lib/permissions";
 import { auth } from "$lib/stores/auth";
@@ -68,7 +68,7 @@ async function load() {
 	const tasks: Promise<void>[] = [];
 	if (can(user, "sales.late")) {
 		tasks.push(
-			apiJson<InboxSale[]>("/late-sales/").then((sales) => {
+			apiJsonShared<InboxSale[]>("/late-sales/").then((sales) => {
 				for (const sale of sales) {
 					notices.push({
 						id: `inbox-${sale.id}`,
@@ -84,7 +84,7 @@ async function load() {
 	}
 	if (can(user, "compliance", "reports")) {
 		tasks.push(
-			apiJson<{ last_run: { valid: boolean; ran_at: string; problems: unknown[] } | null }>(
+			apiJsonShared<{ last_run: { valid: boolean; ran_at: string; problems: unknown[] } | null }>(
 				"/compliance/integrity-status"
 			).then(({ last_run }) => {
 				if (last_run && !last_run.valid) {

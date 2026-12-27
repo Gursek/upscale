@@ -59,7 +59,7 @@ class Terminal(db.Model):
         "MachineRegistration", back_populates="terminal", lazy="selectin"
     )
     cashier_shifts = db.relationship(
-        "CashierShift", back_populates="terminal", lazy="selectin"
+        "CashierShift", back_populates="terminal", lazy="select"
     )
 
     __table_args__ = (

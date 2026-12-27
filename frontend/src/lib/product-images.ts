@@ -1,4 +1,4 @@
-import { apiJson, onSharedReadsForgotten } from "$lib/api";
+import { apiJson, currentSessionContext, onSharedReadsForgotten, onSignedOut } from "$lib/api";
 
 type ImageLinks = Record<string, string>;
 
@@ -7,6 +7,73 @@ type ImageLinks = Record<string, string>;
 const REUSE_MS = 4 * 60 * 1000;
 const linkCache = new Map<string, { at: number; links: Promise<ImageLinks> }>();
 onSharedReadsForgotten(() => linkCache.clear());
+
+export const PICTURE_CACHE = "upscale-product-pictures";
+const SAVED_LINKS_KEY = "upscale-picture-links";
+
+/**
+ * The last links seen on this device, for this sign-in. Their tokens may
+ * have expired, but the offline worker answers a picture it already holds by
+ * file name alone, so a page can show cached pictures before fresh links
+ * arrive. A link to a picture it doesn't hold just fails until replaced.
+ */
+function savedLinks(): ImageLinks {
+    const context = currentSessionContext();
+    if (!context) return {};
+    try {
+        const saved = JSON.parse(localStorage.getItem(SAVED_LINKS_KEY) ?? "null");
+        if (saved?.organizationId === context.organizationId && saved?.membershipId === context.membershipId) {
+            return saved.links ?? {};
+        }
+    } catch {
+        // Unreadable: start again.
+    }
+    return {};
+}
+
+// Saved by picture file, not product: a product whose picture was replaced
+// must not show the old one, even briefly.
+function saveLinks(products: Record<string, any>[], links: ImageLinks) {
+    const context = currentSessionContext();
+    const byFile: ImageLinks = {};
+    for (const product of products) {
+        const url = links[String(product.id)];
+        if (url && product.image_storage_path) byFile[product.image_storage_path] = url;
+    }
+    if (!context || Object.keys(byFile).length === 0) return;
+    try {
+        localStorage.setItem(SAVED_LINKS_KEY, JSON.stringify({
+            ...context,
+            links: { ...savedLinks(), ...byFile },
+        }));
+    } catch {
+        // Storage full or blocked: pictures still load, just not early.
+    }
+}
+
+/** Forget saved links and cached pictures at sign-out. */
+function forgetPictures() {
+    linkCache.clear();
+    localStorage.removeItem(SAVED_LINKS_KEY);
+    if (typeof caches !== "undefined") void caches.delete(PICTURE_CACHE).catch(() => {});
+}
+onSignedOut(forgetPictures);
+
+/** Links saved from earlier visits for these products' current pictures. */
+export function savedImageLinks(products: Record<string, any>[]): ImageLinks {
+    const byFile = savedLinks();
+    const links: ImageLinks = {};
+    for (const product of products) {
+        const url = product.image_storage_path && byFile[product.image_storage_path];
+        if (url) links[String(product.id)] = url;
+    }
+    return links;
+}
+
+/** Ask for signed picture files with CORS, so the worker can cache them. */
+export function pictureCrossOrigin(url: string | null | undefined): "anonymous" | undefined {
+    return url && url.includes("/storage/v1/object/sign/") ? "anonymous" : undefined;
+}
 
 function branchOf(product: Record<string, any>): string | null {
     const url = product.image_access_url;
@@ -51,6 +118,7 @@ export async function productImageLinks(
             // No pictures (offline, say): the products still show.
         }
     }));
+    saveLinks(products, found);
     return found;
 }
 

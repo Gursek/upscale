@@ -12,6 +12,8 @@
 		saveSnapshot
 	} from '$lib/device-snapshot';
 	import { drainOfflineQueue } from '$lib/offline-queue';
+	// Registers its sign-out cleanup (saved picture links and cached pictures).
+	import '$lib/product-images';
 	import { auth, type User } from '$lib/stores/auth';
 	import { canOpen, homePath } from '$lib/permissions';
 

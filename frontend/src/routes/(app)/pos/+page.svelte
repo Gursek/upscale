@@ -21,7 +21,7 @@
         type QueuedRequest,
     } from "$lib/offline-queue";
     import { createCheckoutIdentity } from "$lib/checkout-identity";
-    import { productImageLinks, withImageLinks } from "$lib/product-images";
+    import { pictureCrossOrigin, productImageLinks, savedImageLinks, withImageLinks } from "$lib/product-images";
     import * as Select from "$lib/components/ui/select";
     import * as Sheet from "$lib/components/ui/sheet";
     import * as Dialog from "$lib/components/ui/dialog";
@@ -419,7 +419,7 @@
             }
             const productRows = (prefetched && (await prefetched)) ?? (await fetchProductRows(branchId));
             // Show the products now; pictures fill in when their links arrive.
-            products = productRows;
+            products = withImageLinks(productRows, savedImageLinks(productRows));
             cart.syncStock(products);
             void productImageLinks(productRows).then((links) => {
                 products = withImageLinks(products, links);
@@ -1136,7 +1136,7 @@
                                 >
                                     <div class="relative flex aspect-[4/3] w-full items-center justify-center bg-muted/60">
                                         {#if image}
-                                            <img src={image} alt="" class="absolute inset-0 h-full w-full object-cover" loading="lazy" />
+                                            <img src={image} crossorigin={pictureCrossOrigin(image)} alt="" class="absolute inset-0 h-full w-full object-cover" loading="lazy" />
                                         {:else}
                                             <span class="text-4xl leading-none" aria-hidden="true">
                                                 {product.image_url && !product.image_url.startsWith("/") && !product.image_url.startsWith("http")

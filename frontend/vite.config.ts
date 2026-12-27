@@ -30,7 +30,25 @@ export default defineConfig({
 				// adapter-static writes index.html after this list is built, so
 				// the glob never sees it. Every page navigation is answered with
 				// it offline; a per-build revision makes each deploy re-fetch it.
-				additionalManifestEntries: [{ url: 'index.html', revision: String(Date.now()) }]
+				additionalManifestEntries: [{ url: 'index.html', revision: String(Date.now()) }],
+				runtimeCaching: [
+					{
+						// Product pictures. Every page load gets a fresh signed link
+						// (same file, new ?token=), so the browser's own cache never
+						// hits. Look pictures up by file alone: an uploaded file never
+						// changes, since a new picture always gets a new file name.
+						// Only successful responses are kept, so an expired or
+						// refused link is never cached. Cleared at sign-out.
+						urlPattern: /\/storage\/v1\/object\/sign\//,
+						handler: 'CacheFirst',
+						options: {
+							cacheName: 'upscale-product-pictures',
+							matchOptions: { ignoreSearch: true },
+							cacheableResponse: { statuses: [200] },
+							expiration: { maxEntries: 500, maxAgeSeconds: 60 * 60 * 24 * 30 }
+						}
+					}
+				]
 			}
 		})
 	]

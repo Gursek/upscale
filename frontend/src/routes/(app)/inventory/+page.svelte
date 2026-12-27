@@ -3,7 +3,7 @@
     import { onMount } from "svelte";
     import { auth } from "$lib/stores/auth";
     import { apiFetch, apiJson, API_BASE } from "$lib/api";
-    import { productImageLinks, withImageLinks } from "$lib/product-images";
+    import { pictureCrossOrigin, productImageLinks, savedImageLinks, withImageLinks } from "$lib/product-images";
     import { goto } from "$app/navigation";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
@@ -225,8 +225,9 @@
                 apiJson<any[]>("/products/archived"),
             ]);
             // Show the lists now; pictures fill in when their links arrive.
-            products = activeRows;
-            archivedProducts = archivedRows;
+            const saved = savedImageLinks([...activeRows, ...archivedRows]);
+            products = withImageLinks(activeRows, saved);
+            archivedProducts = withImageLinks(archivedRows, saved);
             void productImageLinks([...activeRows, ...archivedRows], {
                 includeArchived: archivedRows.length > 0,
             }).then((links) => {
@@ -735,7 +736,7 @@
                                     <div class="flex min-w-0 items-center gap-3">
                                         <div class="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted text-2xl">
                                             {#if productImageUrl(product.image_url)}
-                                                <img src={productImageUrl(product.image_url)} alt="" class="size-full object-cover" />
+                                                <img src={productImageUrl(product.image_url)} crossorigin={pictureCrossOrigin(product.image_url)} alt="" class="size-full object-cover" />
                                             {:else}
                                                 {categoryEmoji[product.category] ?? "📦"}
                                             {/if}

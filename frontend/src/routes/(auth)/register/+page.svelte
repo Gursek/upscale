@@ -30,6 +30,10 @@
     );
     let passwordIsStrong = $derived(metRequirementCount === 4);
 
+    let canSubmit = $derived(
+        !loading && Boolean(email) && passwordIsStrong && password === confirmPassword && Boolean(businessName)
+    );
+
     async function handleRegister() {
         error = "";
         if (password !== confirmPassword) {
@@ -109,7 +113,9 @@
                     <Card.Title>Create your store</Card.Title>
                     <Card.Description>Set the basics now. You can complete BIR registration details later in Settings.</Card.Description>
                 </Card.Header>
-                <Card.Content class="space-y-4">
+                <Card.Content>
+                    <!-- A real form, so Enter submits and password managers save the new password. -->
+                    <form class="space-y-4" onsubmit={(event) => { event.preventDefault(); if (canSubmit) void handleRegister(); }}>
                     {#if error}
                         <div class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
                             {error}
@@ -173,9 +179,10 @@
                         <Input id="confirmPassword" type="password" placeholder="Confirm your password" bind:value={confirmPassword} autocomplete="new-password" />
                     </div>
 
-                    <Button class="h-11 w-full" onclick={handleRegister} disabled={loading || !email || !passwordIsStrong || password !== confirmPassword || !businessName} aria-busy={loading}>
+                    <Button type="submit" class="h-11 w-full" disabled={!canSubmit} aria-busy={loading}>
                         {#if loading}<Loader2 class="mr-2 size-4 animate-spin" />Creating account...{:else}Create account{/if}
                     </Button>
+                    </form>
                 </Card.Content>
             </Card.Root>
 

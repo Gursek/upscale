@@ -27,7 +27,7 @@ from services.sales_documents import (
     void_document_to_dict,
 )
 from models.sales_document import ReturnDocument, VoidDocument
-from services.slip_html import void_slip_html
+from services.slip_html import seller_tin, void_slip_html
 from models.cashier_shift import CashierShift
 from models.terminal import Terminal
 from services.tax import resolve_tax_classification, compute_invoice_totals
@@ -1026,7 +1026,6 @@ def _invoice_html(invoice: Invoice, reprint: bool) -> str:
     data = _invoice_to_dict(invoice)
     seller = data["seller"]
     vat_label = "VAT REG TIN" if seller.get("vat_status") == "vat" else "NON-VAT REG TIN"
-    branch_code = seller.get("branch_code") or "00000"
     discounted = bool(invoice.discount_amount and invoice.discount_amount > 0)
     # Mark the lines the statutory discount was computed on. Older invoices
     # recorded no per-line eligibility, so they print without marks.
@@ -1092,7 +1091,7 @@ section{{margin:8px 0}} @media print{{button{{display:none}}}}
 <header><h1>{escape(seller.get('registered_name') or '')}</h1>
 <p>{escape(seller.get('business_name') or '')}</p>
 <p>{escape(seller.get('business_address') or '')}</p>
-<p>{vat_label}: {escape(seller.get('tin') or '')}-{escape(branch_code)}</p>
+<p>{vat_label}: {escape(seller_tin(seller))}</p>
 <p>MIN: {escape(seller.get('machine_identification_number') or '')}</p>
 {terminal_line}
 <p>Serial/License: {escape(seller.get('machine_serial_number') or seller.get('software_license_number') or '')}</p>

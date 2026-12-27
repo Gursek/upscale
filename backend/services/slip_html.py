@@ -15,6 +15,15 @@ th:first-child,td:first-child{text-align:left}
 """
 
 
+def seller_tin(seller: dict) -> str:
+    """The TIN with its branch code (123-456-789-00000), or blank while the
+    business hasn't entered a TIN, rather than a stray "-00000"."""
+    tin = (seller.get("tin") or "").strip()
+    if not tin:
+        return ""
+    return f"{tin}-{seller.get('branch_code') or '00000'}"
+
+
 def _seller_header(seller: dict) -> str:
     vat_label = "VAT REG TIN" if seller.get("vat_status") == "vat" else "NON-VAT REG TIN"
     terminal = (
@@ -24,8 +33,7 @@ def _seller_header(seller: dict) -> str:
         f"<h1>{escape(seller.get('registered_name') or '')}</h1>"
         f"<p>{escape(seller.get('business_name') or '')}</p>"
         f"<p>{escape(seller.get('business_address') or '')}</p>"
-        f"<p>{vat_label}: {escape(seller.get('tin') or '')}-"
-        f"{escape(seller.get('branch_code') or '00000')}</p>"
+        f"<p>{vat_label}: {escape(seller_tin(seller))}</p>"
         f"<p>MIN: {escape(seller.get('machine_identification_number') or '')}</p>"
         f"{terminal}"
     )

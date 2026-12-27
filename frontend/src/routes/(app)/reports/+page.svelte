@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { invoiceNumber } from "$lib/format";
+    import { dateOnly, invoiceNumber } from "$lib/format";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { apiFetch, apiJson, apiJsonShared } from "$lib/api";
@@ -461,7 +461,8 @@
                         <h2 class="font-semibold flex items-center gap-2"><FileArchive class="size-4 text-primary" /> All records for a period</h2>
                         <p class="text-sm text-muted-foreground mt-1">One ZIP with the invoice registers, discount books, returns, Z-Readings, saved e-journals and activity log, for the BIR or your accountant. Up to 31 days.</p>
                     </div>
-                    <div class="grid grid-cols-2 gap-2 mt-auto">
+                    <!-- Side by side when there's room, stacked in the narrow side card. -->
+                    <div class="grid grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] gap-2 mt-auto">
                         <div class="space-y-1">
                             <label for="archive-start" class="text-xs font-medium">From</label>
                             <Input id="archive-start" type="date" bind:value={archiveStartDate} max={archiveEndDate} />
@@ -592,7 +593,7 @@
                                     {#each zReadings as reading}
                                         <Table.Row>
                                             <Table.Cell>
-                                                {reading.business_date}
+                                                {dateOnly(reading.business_date)}
                                                 {#if multiTerminal}<span class="block text-xs text-muted-foreground">{terminalLabel(reading)}</span>{/if}
                                             </Table.Cell>
                                             <Table.Cell>#{reading.z_counter}</Table.Cell>
@@ -743,7 +744,7 @@
                                     </div>
                                     <ul class="list-disc pl-6">
                                         {#each integrity.problems as problem}
-                                            <li>{journalTerminal(problem)}, {problem.business_date}: {problem.problem}</li>
+                                            <li>{journalTerminal(problem)}, {dateOnly(problem.business_date)}: {problem.problem}</li>
                                         {/each}
                                     </ul>
                                 </div>
@@ -770,7 +771,7 @@
                                     <Table.Body>
                                         {#each savedJournals as journal (journal.id)}
                                             <Table.Row>
-                                                <Table.Cell class="font-medium">{journal.business_date}</Table.Cell>
+                                                <Table.Cell class="font-medium">{dateOnly(journal.business_date)}</Table.Cell>
                                                 <Table.Cell>{journal.terminal_code ?? "—"}{#if journal.terminal_name}<span class="text-muted-foreground">&nbsp;· {journal.terminal_name}</span>{/if}</Table.Cell>
                                                 <Table.Cell class="text-right tabular-nums">{journal.entry_count}</Table.Cell>
                                                 <Table.Cell class="text-muted-foreground whitespace-nowrap">{journal.created_at ? formatDateTime(journal.created_at) : "—"}</Table.Cell>

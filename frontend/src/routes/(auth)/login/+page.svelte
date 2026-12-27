@@ -1,7 +1,9 @@
 <script lang="ts">
+    import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { auth } from "$lib/stores/auth";
     import { apiJson } from "$lib/api";
+    import type { User } from "$lib/stores/auth";
     import { homePath } from "$lib/permissions";
     import { Button } from "$lib/components/ui/button";
     import { Input } from "$lib/components/ui/input";
@@ -34,6 +36,17 @@
     let resetError = $state("");
     let resetLoading = $state(false);
     let resetStep = $state<"email" | "otp">("email");
+
+    // Someone already signed in on this device goes straight to their home page.
+    onMount(async () => {
+        if (!localStorage.getItem("access_token")) return;
+        try {
+            const user = await apiJson<User>("/auth/me");
+            await goto(user.must_change_password ? "/account" : homePath(user), { replaceState: true });
+        } catch {
+            // Not a valid session (or offline): stay on the sign-in form.
+        }
+    });
 
     async function handleLogin(context?: LoginContext) {
         error = "";
@@ -202,6 +215,8 @@
                             Back to sign in
                         </Button>
                     {:else}
+                        <!-- A real form, so Enter signs in and password managers work. -->
+                        <form class="space-y-4" onsubmit={(event) => { event.preventDefault(); if (email && password && !loading) void handleLogin(); }}>
                         <div class="space-y-2">
                             <Label for="email">Email or username</Label>
                             <Input id="email" type="text" placeholder="you@example.com or ana" bind:value={email} autocomplete="username" autocapitalize="none" />
@@ -217,9 +232,10 @@
                             <Input id="password" type="password" placeholder="Enter your password" bind:value={password} autocomplete="current-password" />
                         </div>
 
-                        <Button class="h-11 w-full" onclick={() => handleLogin()} disabled={loading || !email || !password} aria-busy={loading}>
+                        <Button type="submit" class="h-11 w-full" disabled={loading || !email || !password} aria-busy={loading}>
                             {#if loading}<Loader2 class="mr-2 size-4 animate-spin" />Signing in...{:else}Sign in{/if}
                         </Button>
+                        </form>
                     {/if}
                 </Card.Content>
             </Card.Root>

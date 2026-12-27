@@ -219,7 +219,8 @@
             {/if}
 
             <div class="bg-background rounded-xl border overflow-x-auto">
-                <table class="w-full text-sm">
+                <!-- Scrolls sideways on a phone instead of squeezing the inputs. -->
+                <table class="w-full min-w-[46rem] text-sm">
                     <thead class="text-xs text-muted-foreground border-b">
                         <tr>
                             <th class="w-8"></th>
@@ -249,14 +250,14 @@
                                 </td>
                                 <td class="px-2 py-2 text-right">
                                     {#if draft}
-                                        <Input type="number" min="0" max="31" step="0.5" class="h-8 text-right"
+                                        <Input type="number" min="0" max="31" step="0.5" class="h-8 w-20 ml-auto text-right"
                                             aria-label="Days worked by {line.employee_name}"
                                             value={line.days_worked} onchange={onNumber(line, "days_worked")} />
                                     {:else}{line.days_worked}{/if}
                                 </td>
                                 <td class="px-2 py-2 text-right">
                                     {#if draft}
-                                        <Input type="number" min="0" step="0.5" class="h-8 text-right"
+                                        <Input type="number" min="0" step="0.5" class="h-8 w-20 ml-auto text-right"
                                             aria-label="Overtime hours for {line.employee_name}"
                                             value={line.overtime_hours} onchange={onNumber(line, "overtime_hours")} />
                                     {:else}{line.overtime_hours}{/if}

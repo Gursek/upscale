@@ -126,3 +126,12 @@ def test_non_vat_receipt_shows_sspt_rate_style_and_supplier_branch(submission_ap
     assert "Business style: Carinderia" in html
     assert "Beneficiary: Lola Nena" in html and "TIN: 111-222-333" in html
     assert "Supplier TIN: 987-654-321-00002" in html
+
+
+def test_receipt_tin_is_blank_until_a_tin_is_set():
+    from services.slip_html import seller_tin
+
+    assert seller_tin({"tin": "", "branch_code": None}) == ""
+    assert seller_tin({"tin": None}) == ""
+    assert seller_tin({"tin": "123-456-789", "branch_code": None}) == "123-456-789-00000"
+    assert seller_tin({"tin": "123-456-789", "branch_code": "00002"}) == "123-456-789-00002"

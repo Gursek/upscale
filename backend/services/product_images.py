@@ -62,3 +62,35 @@ def local_storage_relative_path(storage_path):
     if storage_path.startswith(LEGACY_LOCAL_PATH_PREFIX):
         return storage_path[len(LEGACY_LOCAL_PATH_PREFIX):]
     return f"uploads/product-images/{storage_path}"
+
+
+# Pictures show as small tiles (POS tiles, 44 px Inventory thumbnails), so a
+# longest side of 800 px stays sharp on high-density screens while files
+# shrink from megabytes to tens of kilobytes.
+PICTURE_MAX_SIDE = 800
+PICTURE_QUALITY = 82
+
+
+def shrink_picture(payload: bytes) -> tuple[bytes, str, str] | None:
+    """Return (bytes, extension, content type) for a smaller copy of a picture.
+
+    The copy is at most PICTURE_MAX_SIDE on its longest side, turned upright
+    from the camera's orientation tag, and saved as WebP. Returns None if the
+    bytes are not a picture Pillow can read, so the caller can refuse it.
+    """
+    from io import BytesIO
+
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    try:
+        with Image.open(BytesIO(payload)) as source:
+            source.load()
+            picture = ImageOps.exif_transpose(source)
+            if picture.mode not in ("RGB", "RGBA"):
+                picture = picture.convert("RGBA" if "A" in picture.getbands() else "RGB")
+            picture.thumbnail((PICTURE_MAX_SIDE, PICTURE_MAX_SIDE), Image.Resampling.LANCZOS)
+            out = BytesIO()
+            picture.save(out, format="WEBP", quality=PICTURE_QUALITY, method=4)
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return None
+    return out.getvalue(), "webp", "image/webp"

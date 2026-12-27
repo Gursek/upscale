@@ -11,3 +11,4 @@ APScheduler==3.10.4
 flask-jwt-extended
 requests==2.32.3
 openpyxl==3.1.5
+Pillow==13.0.0

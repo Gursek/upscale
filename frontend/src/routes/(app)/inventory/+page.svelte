@@ -936,7 +936,7 @@
                     </div>
                     <div class="flex-1">
                         <Input id="product-image" type="file" accept="image/png,image/jpeg,image/webp" onchange={uploadImage} disabled={uploadingImage} />
-                        <p class="text-xs text-muted-foreground mt-1">PNG, JPG, or WEBP up to 5 MB.</p>
+                        <p class="text-xs text-muted-foreground mt-1">PNG, JPG, or WEBP up to 15 MB.</p>
                     </div>
                     {#if uploadingImage}<Loader2 class="size-4 animate-spin" />{/if}
                 </div>

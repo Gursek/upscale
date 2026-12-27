@@ -116,6 +116,8 @@ export async function apiFetch(
     options: RequestInit = {}
 ): Promise<Response> {
     const token = localStorage.getItem("access_token");
+    // Anything that changes data may change what a shared read returned.
+    if (normalizedMethod(options) !== "GET") forgetSharedReads();
 
     try {
         let response = await fetchWithAuth(path, options, token);
@@ -165,6 +167,32 @@ export async function apiJson<T>(
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Something went wrong");
     return data as T;
+}
+
+const SHARED_READ_MAX_AGE_MS = 5000;
+const sharedReads = new Map<string, { at: number; promise: Promise<unknown> }>();
+
+/**
+ * GET a path once for everything on screen that asks for it within a few
+ * seconds. The layout, the page and the notice bell each ask for the
+ * signed-in user, the late sales and the records check on load; with this
+ * they share one request instead of sending one each. Any request that
+ * changes data, and signing out, clears what was shared.
+ */
+export function apiJsonShared<T>(path: string): Promise<T> {
+    const key = `${localStorage.getItem("access_token") ?? ""} ${path}`;
+    const hit = sharedReads.get(key);
+    if (hit && Date.now() - hit.at < SHARED_READ_MAX_AGE_MS) return hit.promise as Promise<T>;
+    const promise = apiJson<T>(path);
+    sharedReads.set(key, { at: Date.now(), promise });
+    promise.catch(() => {
+        if (sharedReads.get(key)?.promise === promise) sharedReads.delete(key);
+    });
+    return promise;
+}
+
+export function forgetSharedReads() {
+    sharedReads.clear();
 }
 
 export async function revokeCurrentSession() {

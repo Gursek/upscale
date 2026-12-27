@@ -71,7 +71,7 @@ class User(db.Model):
         "Membership",
         foreign_keys="Membership.user_id",
         back_populates="user",
-        lazy="selectin",
+        lazy="select",
     )
 
     __table_args__ = (

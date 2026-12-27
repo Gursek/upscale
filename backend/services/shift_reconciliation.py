@@ -34,7 +34,9 @@ def adjustment_to_dict(adjustment: CashierShiftAdjustment) -> dict:
     }
 
 
-def shift_reconciliation(shift, *, include_adjustments=False) -> dict:
+def shift_reconciliation(shift, *, include_adjustments=False, adjustment_totals=None) -> dict:
+    """``adjustment_totals`` is an optional (total, count) already summed for
+    this shift, so a list of shifts can sum them in one query."""
     query = CashierShiftAdjustment.query.filter_by(
         organization_id=shift.organization_id,
         branch_id=shift.branch_id,
@@ -50,6 +52,10 @@ def shift_reconciliation(shift, *, include_adjustments=False) -> dict:
             (_money(item.amount_delta) for item in adjustments), Decimal("0.00")
         )
         adjustment_count = len(adjustments)
+    elif adjustment_totals is not None:
+        adjustments = []
+        adjustment_total, adjustment_count = adjustment_totals
+        adjustment_total = _money(adjustment_total)
     else:
         adjustments = []
         adjustment_total, adjustment_count = db.session.query(
@@ -107,6 +113,35 @@ def shift_reconciliation(shift, *, include_adjustments=False) -> dict:
             adjustment_to_dict(adjustment) for adjustment in adjustments
         ]
     return result
+
+
+def adjustment_totals_for(shifts) -> dict:
+    """(total, count) of post-close adjustments for each shift, in one query."""
+    if not shifts:
+        return {}
+    rows = db.session.query(
+        CashierShiftAdjustment.cashier_shift_id,
+        CashierShiftAdjustment.organization_id,
+        CashierShiftAdjustment.branch_id,
+        CashierShiftAdjustment.terminal_id,
+        db.func.coalesce(db.func.sum(CashierShiftAdjustment.amount_delta), 0),
+        db.func.count(CashierShiftAdjustment.id),
+    ).filter(
+        CashierShiftAdjustment.cashier_shift_id.in_([shift.id for shift in shifts])
+    ).group_by(
+        CashierShiftAdjustment.cashier_shift_id,
+        CashierShiftAdjustment.organization_id,
+        CashierShiftAdjustment.branch_id,
+        CashierShiftAdjustment.terminal_id,
+    ).all()
+    found = {tuple(row[:4]): (row[4], row[5]) for row in rows}
+    return {
+        shift.id: found.get(
+            (shift.id, shift.organization_id, shift.branch_id, shift.terminal_id),
+            (0, 0),
+        )
+        for shift in shifts
+    }
 
 
 def append_post_close_void_adjustment(

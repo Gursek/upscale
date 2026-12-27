@@ -338,9 +338,32 @@
         }
     }
 
+    function rememberTerminalBranch(terminalId: string) {
+        const branchId = terminals.find((terminal) => String(terminal.id) === terminalId)?.branch_id;
+        if (branchId) sessionStorage.setItem(`${terminalStorageKey()}:branch`, String(branchId));
+    }
+
     async function loadPosContext(showLoading = true) {
+        // The product list depends on the terminal's branch, which only the
+        // shift context says for sure. Start it at once for the branch we
+        // expect (this login's branch, or the last terminal's), and fetch
+        // again only if the terminal turns out to be in another branch.
+        const expectedBranch =
+            user?.context.branch_id ??
+            (Number(sessionStorage.getItem(`${terminalStorageKey()}:branch`)) || null);
+        if (showLoading) loadingProducts = true;
+        const early = expectedBranch
+            ? fetchProductRows(expectedBranch).catch(() => null)
+            : null;
         await loadShiftContext(showLoading);
-        await loadProducts(showLoading);
+        const branchId = selectedTerminal?.branch_id ?? user?.context.branch_id;
+        await loadProducts(showLoading, branchId === expectedBranch ? early : null);
+    }
+
+    function fetchProductRows(branchId: number) {
+        return withSavedCopy(`products:${branchId}`, () =>
+            apiJson<any[]>(`/products/?branch_id=${branchId}`)
+        );
     }
 
     async function loadShiftContext(showLoading = true) {
@@ -371,7 +394,10 @@
                         ? String(actingShifts[0].terminal_id)
                         : "";
             selectedTerminalId = validSelection;
-            if (validSelection) sessionStorage.setItem(terminalStorageKey(), validSelection);
+            if (validSelection) {
+                sessionStorage.setItem(terminalStorageKey(), validSelection);
+                rememberTerminalBranch(validSelection);
+            }
         } catch (e: any) {
             terminals = [];
             shifts = [];
@@ -382,7 +408,7 @@
         }
     }
 
-    async function loadProducts(showLoading = true) {
+    async function loadProducts(showLoading = true, prefetched: Promise<any[] | null> | null = null) {
         if (showLoading) loadingProducts = true;
         try {
             const branchId = selectedTerminal?.branch_id ?? user?.context.branch_id;
@@ -391,9 +417,7 @@
                 cart.syncStock(products);
                 return;
             }
-            const productRows = await withSavedCopy(`products:${branchId}`, () =>
-                apiJson<any[]>(`/products/?branch_id=${branchId}`)
-            );
+            const productRows = (prefetched && (await prefetched)) ?? (await fetchProductRows(branchId));
             products = await resolveProductImageUrls(productRows);
             cart.syncStock(products);
         } catch (e: any) {
@@ -415,6 +439,7 @@
         const branchChanged = selectedTerminal?.branch_id !== nextTerminal.branch_id;
         selectedTerminalId = value;
         sessionStorage.setItem(terminalStorageKey(), value);
+        rememberTerminalBranch(value);
         if (branchChanged) await loadProducts();
     }
 

@@ -86,6 +86,7 @@ def create_app(test_config=None):
     def token_in_blocklist(jwt_header, jwt_payload):
         from models.token_blocklist import TokenBlocklist
         from models.user import User
+        from services.auth_context import db_get
 
         jti = jwt_payload.get("jti")
         if jti and TokenBlocklist.query.filter_by(jti=jti).first():
@@ -96,7 +97,7 @@ def create_app(test_config=None):
         if not identity or not issued_at:
             return False
 
-        user = db.session.get(User, int(identity), populate_existing=True)
+        user = db_get(User, int(identity))
         if not user or not user.tokens_revoked_before:
             return False
 

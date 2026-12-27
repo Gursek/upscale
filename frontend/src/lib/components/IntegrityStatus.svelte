@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount } from "svelte";
-    import { apiFetch, apiJson } from "$lib/api";
+    import { apiFetch, apiJson, apiJsonShared } from "$lib/api";
     import { Button } from "$lib/components/ui/button";
     import { Loader2, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-svelte";
 
@@ -37,7 +37,7 @@
         loading = true;
         try {
             // May take a moment: the server runs a catch-up if the last check is stale.
-            run = (await apiJson<{ last_run: Run | null }>("/compliance/integrity-status")).last_run;
+            run = (await apiJsonShared<{ last_run: Run | null }>("/compliance/integrity-status")).last_run;
         } catch (e: any) {
             error = e.message || "Couldn't load the integrity check";
         } finally {

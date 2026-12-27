@@ -4,7 +4,7 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { API_BASE, apiJson, currentSessionContext, revokeCurrentSession } from '$lib/api';
+	import { API_BASE, apiJson, currentSessionContext, revokeCurrentSession, apiJsonShared } from '$lib/api';
 	import {
 		isNetworkFailure,
 		readSnapshot,
@@ -83,7 +83,7 @@
 			const context = currentSessionContext();
 			let user: User;
 			try {
-				user = await apiJson<User>('/auth/me');
+				user = await apiJsonShared<User>('/auth/me');
 				if (context) void saveSnapshot(context, 'user', user);
 				void requestPersistentStorage();
 			} catch (error) {

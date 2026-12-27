@@ -2,7 +2,7 @@
     import { invoiceNumber } from "$lib/format";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
-    import { apiFetch, apiJson } from "$lib/api";
+    import { apiFetch, apiJson, apiJsonShared } from "$lib/api";
     import { Button } from "$lib/components/ui/button";
     import { Badge } from "$lib/components/ui/badge";
     import { Input } from "$lib/components/ui/input";
@@ -197,9 +197,9 @@
     async function loadDayChecks() {
         // Each check is optional: a missing permission or a failed call just hides that step.
         const [me, shifts, late] = await Promise.all([
-            apiJson<any>("/auth/me").catch(() => null),
+            apiJsonShared<any>("/auth/me").catch(() => null),
             canShifts ? apiJson<any[]>("/cashier-shifts/?status=open").catch(() => []) : Promise.resolve([]),
-            canLate ? apiJson<any[]>("/late-sales/").catch(() => []) : Promise.resolve([]),
+            canLate ? apiJsonShared<any[]>("/late-sales/").catch(() => []) : Promise.resolve([]),
         ]);
         if (me?.business_day_cutoff) dayCutoff = me.business_day_cutoff;
         openShifts = shifts;

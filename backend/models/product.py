@@ -48,7 +48,7 @@ class Product(db.Model):
     branch_products = db.relationship(
         "BranchProduct",
         back_populates="product",
-        lazy="selectin",
+        lazy="select",
         overlaps="branch,branch_products",
     )
 
